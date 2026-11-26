@@ -137,3 +137,66 @@ def test_chunk_overlap_bounds():
         chunk_text(text, chunk_size=0, overlap=0)
 
 
+def test_chunk_document_splits_by_markdown_headings_without_mixing_sections():
+    from app.services.ingest_service import chunk_document
+
+    doc = (
+        "# 员工手册\n\n"
+        "## 年假制度\n\n"
+        "员工入职满一年享有 10 天年假，上限 15 天。\n\n"
+        "## 病假制度\n\n"
+        "病假需提供二甲以上医院证明，工资按 80% 发放。"
+    )
+    pieces = chunk_document(doc, chunk_size=500, overlap=50)
+    assert len(pieces) == 2
+    assert pieces[0].section == "员工手册 > 年假制度"
+    assert "年假" in pieces[0].content and "病假" not in pieces[0].content
+    assert pieces[1].section == "员工手册 > 病假制度"
+    assert "病假" in pieces[1].content and "年假" not in pieces[1].content
+
+
+def test_chunk_document_ignores_hash_comments_inside_code_fence():
+    from app.services.ingest_service import chunk_document
+
+    doc = (
+        "## 部署脚本\n\n"
+        "```bash\n"
+        "# 这不是 Markdown 标题\n"
+        "echo hello\n\n"
+        "# 也不是新章节\n"
+        "echo world\n"
+        "```"
+    )
+    pieces = chunk_document(doc, chunk_size=500, overlap=50)
+    assert len(pieces) == 1
+    assert pieces[0].section == "部署脚本"
+    assert "# 这不是 Markdown 标题" in pieces[0].content
+    assert "# 也不是新章节" in pieces[0].content
+
+
+def test_chunk_document_splits_long_section_at_sentence_boundaries_and_keeps_section_prefix():
+    from app.services.ingest_service import chunk_document
+
+    sentences = [f"第{i}条规范说明在发布前必须完成代码评审与灰度验证。" for i in range(1, 13)]
+    doc = "## 发布规范\n\n" + "".join(sentences)
+    pieces = chunk_document(doc, chunk_size=160, overlap=40)
+
+    assert len(pieces) >= 3
+    assert all(len(p.content) <= 160 for p in pieces)
+    assert all(p.section == "发布规范" for p in pieces)
+    assert pieces[1].content.startswith("[章节: 发布规范]\n")
+    assert all(p.content.endswith("。") for p in pieces)
+
+
+def test_chunk_document_preserves_decimals_versions_and_filenames():
+    from app.services.ingest_service import _split_sentences
+
+    line = "版本 v1.2 要求精度 3.14 并参考 leave-policy.md 执行。联系 hr@example.com 即可。"
+    sents = _split_sentences(line)
+    assert sents == [
+        "版本 v1.2 要求精度 3.14 并参考 leave-policy.md 执行。",
+        "联系 hr@example.com 即可。",
+    ]
+
+
+
