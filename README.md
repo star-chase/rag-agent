@@ -198,19 +198,42 @@ Docker 方式下镜像里已包含 `app/static/`，直接访问 `http://localhos
 
 ## 🔬 RAG 链路设计（面试重点）
 
+### 数据模型与多租户隔离
+
+```text
+users (1) ──────▶ (N) knowledge_bases (owner_id)
+  │                      │
+  │ (1:N)                ├── (1:N) documents (knowledge_base_id)
+  ▼                      │            │
+conversations            │            └── (1:N) chunks (document_id, knowledge_base_id,
+(user_id, kb_id)         │                              content, embedding, meta)
+  │                      │
+  └── (1:N) messages     └── 问答缓存 key: qa:{kb_id}:{md5(question)}
+```
+
+- **知识库 ID 怎么存**：`chunks` 表同时存 `document_id` 与冗余的 `knowledge_base_id`（独立索引 `idx_chunks_kb_id`），向量路与关键词路 SQL 都直接按 `chunks.knowledge_base_id = :kb_id` 过滤，避免检索时逐条回表关联 `documents`。
+- **怎么识别查哪个库**：
+  - HTTP 问答：会话创建时绑定 `knowledge_base_id`，每次请求经 `get_owned_knowledge_base` / `get_owned_document` / `_require_owned_kb` 校验归属，越权与不存在统一返回 404（不泄露存在性）；
+  - MCP / Agent 联动：Agent 可先调 `list_knowledge_bases` 读取当前身份可见的库列表，再按需传入 `kb_id`，服务端 `_resolve_kb_id` 再次强制按 `owner_id` 过滤。
+- **单表 HNSW 过滤的已知边界**：当前所有知识库的向量共存 `chunks` 单表并共用一个 HNSW 索引。若某租户数据量只占全表极小比例，HNSW 图遍历过滤后可能出现有效召回不足；小中规模可通过 pgvector 0.8+ `hnsw.iterative_scan` 或调大 `ef_search` 缓解，大规模多租户场景可按 `knowledge_base_id` 分区。
+- **隔离验证**：[`tests/test_isolation.py`](tests/test_isolation.py) 覆盖跨用户 HTTP 全端点 404、同用户跨库检索与缓存失效隔离，以及 MCP 真实双用户/双库隔离。
+
 ### 摄入流水线（Celery 异步）
 
 ```text
 上传 → 存对象存储 → 建 Document(pending) → Celery 任务
-     → 下载 → 解析(pdf/txt/md) → 段落感知分块
-     → 批量 Embedding → 写 Chunk(含向量) → Document(ready)
+     → 下载 → 解析(pdf/txt/md) → 结构化递归分块
+     → 批量 Embedding → 写 Chunk(含向量与章节元数据) → Document(ready)
 ```
 
-**分块策略**：先按空行切段落，尽量在段落边界合并（保留语义完整性）；
-超长段落按 chunk_size 硬切并保留 overlap 字符衔接上下文。
-（可扩展：按 Markdown 标题分块、语义分块。）
+**分块策略（结构化递归分块）**：
+1. 先按 Markdown 标题（`#`~`######`）切分章节并维护标题层级栈，围栏代码块内的 `#` 不误判为标题，**不跨章节拼接正文**；
+2. 章节内按空行切段落并贪心合并，大章节拆出的续块自动补简短 `[章节: ...]` 上下文前缀并写入 `meta["section"]`；
+3. 超长段落按单换行与中英文句末标点递归切分（不切碎 `3.14` / `v1.2` / `foo.md`），相邻块保留句子级 overlap；
+4. 仅当单句仍超过 `chunk_size` 时才退化为字符硬切兜底。
+（未直接上 Semantic Chunking：每句算 Embedding 吞吐开销大且对短条款/代码块边界不稳定；Parent-Child 作为后续候选项。）
 
-### 混合检索 + RRF 融合
+### 混合检索 + RRF 融合 + 条件受限改写
 
 ```text
          ┌─ 向量检索（pgvector 余弦距离，HNSW 索引）─ 取 top_k×2
@@ -218,15 +241,24 @@ Docker 方式下镜像里已包含 `app/static/`，直接访问 `http://localhos
          └─ 关键词检索（pg_jieba / jiebacfg + ts_rank）─ 取 top_k×2
                     │
                     ▼
-        RRF 融合：score = Σ 1/(k + rank)，取最终 top_k
+        RRF 融合 + 余弦相似度阈值过滤（RETRIEVAL_MIN_SIMILARITY）
                     │
-                    ▼
-          LLM 生成（系统提示注入片段 + 引用编号）
+        ┌─ 有可靠候选 ──────────────────────────────────┐
+        └─ 无结果 / 真实向量低质且关键词零命中           │
+             └─▶ 受限改写 1 次（仅纠错，保留原问）        │
+                  └─▶ 再检索 + 合并去重（仍过阈值） ─────┤
+                                                       ▼
+                                          rerank 精排 → LLM 生成（带 [1][2] 引用）
 ```
 
 为什么混合检索？纯向量检索对**专有名词 / 编号 / 精确短语**不敏感；
 纯关键词检索没有语义能力。两者融合 + RRF（不依赖分数可比性，只依赖排序）
 是工程上最稳健的组合。
+
+**条件受限查询改写（`QUERY_REWRITE_ENABLED`）**：
+- 正常问题首轮即命中，**不触发改写（零常规延迟增量）**；
+- 仅当首轮无结果，或真实向量下关键词零命中且最高相似度低于 `QUERY_REWRITE_LOW_SIM_THRESHOLD`（默认 0.45）时，最多触发 **1 次**受限改写（仅纠正错别字/形近音近字，禁止发散扩写）；
+- 改写输出经 JSON 解析 + 长度护栏 + 等价判定（与原问等价直接跳过二次检索），二次结果同样过相似度阈值并与首轮合并去重；最终生成、消息落库与缓存键始终保留**原问题**，仍无可靠依据则直接拒答。
 
 **两阶段精排**（`RERANK_MODE` 可切换）：
 1. **RRF 融合初筛**：向量 top_k×2 + 关键词 top_k×2 → 取候选 top_k×2（保证召回）；
