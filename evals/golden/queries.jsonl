@@ -22,3 +22,13 @@
 {"id": "q22", "question": "公司提供托育服务吗？", "terms": ["托育", "幼儿园"], "relevant": [], "answerable": false}
 {"id": "q23", "question": "办公室可以带宠物吗？", "terms": ["宠物", "宠物友好"], "relevant": [], "answerable": false}
 {"id": "q24", "question": "有住房津贴或宿舍吗？", "terms": ["住房津贴", "宿舍"], "relevant": [], "answerable": false}
+{"id": "q25", "question": "线上灰度发布分几个阶段，错误率超过多少会中止放量？", "terms": ["灰度发布", "5xx"], "relevant": ["engineering-handbook.md"], "answerable": true, "category": "long_doc", "expected_section": "二、线上发布与灰度策略"}
+{"id": "q26", "question": "超过 100 万行的大表建索引有什么要求，破坏性删表怎么下线？", "terms": ["CONCURRENTLY", "两阶段下线"], "relevant": ["engineering-handbook.md"], "answerable": true, "category": "long_doc", "expected_section": "三、数据库变更与索引治理"}
+{"id": "q27", "question": "P0 级故障要求几分钟内响应，复盘报告要在多久内完成？", "terms": ["P0", "复盘"], "relevant": ["engineering-handbook.md"], "answerable": true, "category": "long_doc", "expected_section": "四、线上故障分级与 SLA 响应"}
+{"id": "q28", "question": "主值班人多久未确认高优告警会升级呼叫备值班人？", "terms": ["值班", "备值班人"], "relevant": ["engineering-handbook.md"], "answerable": true, "category": "long_doc", "expected_section": "五、值班轮换与告警升级机制"}
+{"id": "q29", "question": "公司年价有多少天，可以节转吗？", "clean_question": "公司年假有多少天，可以结转吗？", "terms": ["年价", "节转"], "relevant": ["leave-policy.md"], "answerable": true, "category": "typo"}
+{"id": "q30", "question": "出差住素标准和餐不多少？", "clean_question": "出差住宿标准和餐补是多少？", "terms": ["住素", "餐不"], "relevant": ["expense-policy.md"], "answerable": true, "category": "typo"}
+{"id": "q31", "question": "保销流程走完多久打宽？", "clean_question": "报销流程走完多久打款？", "terms": ["保销", "打宽"], "relevant": ["expense-policy.md"], "answerable": true, "category": "typo"}
+{"id": "q32", "question": "加班后条休怎么算？", "clean_question": "加班后调休怎么算？", "terms": ["条休", "加班"], "relevant": ["overtime.md"], "answerable": true, "category": "typo"}
+{"id": "q33", "question": "公司有通勒班车吗？", "clean_question": "公司有通勤班车吗？", "terms": ["通勒班车"], "relevant": [], "answerable": false, "category": "typo"}
+{"id": "q34", "question": "办公室可以代宠物吗？", "clean_question": "办公室可以带宠物吗？", "terms": ["代宠物"], "relevant": [], "answerable": false, "category": "typo"}

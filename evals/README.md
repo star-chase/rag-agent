@@ -3,9 +3,13 @@
 用固定的语料与查询集，对**真实的检索链路**（分块 → 向量化 → 向量 + 关键词 → RRF 融合 → 精排）算指标，
 把"我觉得检索效果还行"换成一张可以对比、可以进 CI 的表。
 
-- 语料：`evals/golden/corpus/*.md`（12 篇企业制度文档）
-- 查询：`evals/golden/queries.jsonl`（24 条：18 条可回答 + 6 条不可回答，标注期望文档）
-- 运行环境：真实 PostgreSQL + pgvector（`docker compose up -d postgres`），复用 app 的分块器与向量化服务
+- 语料：`evals/golden/corpus/*.md`（13 篇文档：12 篇企业制度短文档 + 1 篇多章节长文档 `engineering-handbook.md`）
+- 查询：`evals/golden/queries.jsonl`（34 条：24 条基准 + 4 条长文档子章节查询 `long_doc` + 6 条错别字查询 `typo`（含 4 条可回答与 2 条不可回答））
+- 运行环境：真实 PostgreSQL + pgvector（`docker compose up -d postgres`），复用 app 的分块器、查询改写与向量化服务
+- 消融对比：
+  - **通道消融**：仅关键词通道 vs 混合检索；
+  - **分块消融**：旧版段落硬切（`chunk_text_legacy`）vs 结构化递归分块（`chunk_document`），量化句中断裂率、跨章节拼接率与长文档检索指标；
+  - **条件改写消融**：关闭改写（`rewrite=off`）vs 开启受限改写（`rewrite=on`），量化错别字子集召回提升、正常问题触发率与延迟增量。
 
 ## 指标定义
 
