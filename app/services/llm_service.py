@@ -2,6 +2,7 @@
 
 只需配 LLM_BASE_URL / LLM_API_KEY / LLM_MODEL，即可接 OpenAI、DeepSeek、通义、Ollama 等任意 OpenAI 兼容服务。
 """
+import asyncio
 from collections.abc import AsyncIterator
 
 import httpx
@@ -37,11 +38,22 @@ async def chat(messages: list[dict], temperature: float | None = None) -> str:
         "temperature": temperature if temperature is not None else settings.llm_temperature,
         "stream": False,
     }
-    async with httpx.AsyncClient(timeout=_TIMEOUT, trust_env=False) as client:
-        resp = await client.post(f"{settings.llm_base_url}/chat/completions", json=payload, headers=_headers())
-        resp.raise_for_status()
-        data = resp.json()
-        return data["choices"][0]["message"]["content"] or ""
+    async with httpx.AsyncClient(timeout=_TIMEOUT, trust_env=True) as client:
+        for attempt in range(3):
+            try:
+                resp = await client.post(
+                    f"{settings.llm_base_url}/chat/completions", json=payload, headers=_headers()
+                )
+                resp.raise_for_status()
+                data = resp.json()
+                return data["choices"][0]["message"]["content"] or ""
+            except (httpx.ConnectError, httpx.TimeoutException, httpx.RemoteProtocolError) as exc:
+                if attempt == 2:
+                    raise
+                delay = 0.5 * (2**attempt)
+                logger.warning("llm transport error (attempt {}): {}, retry in {}s", attempt + 1, exc, delay)
+                await asyncio.sleep(delay)
+    raise RuntimeError("unreachable")
 
 
 async def chat_stream(messages: list[dict], temperature: float | None = None) -> AsyncIterator[str]:
@@ -57,7 +69,7 @@ async def chat_stream(messages: list[dict], temperature: float | None = None) ->
         "temperature": temperature if temperature is not None else settings.llm_temperature,
         "stream": True,
     }
-    async with httpx.AsyncClient(timeout=_TIMEOUT, trust_env=False) as client:
+    async with httpx.AsyncClient(timeout=_TIMEOUT, trust_env=True) as client:
         async with client.stream(
             "POST", f"{settings.llm_base_url}/chat/completions", json=payload, headers=_headers()
         ) as resp:

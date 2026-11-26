@@ -53,27 +53,45 @@ def _check_dim(vectors: list[list[float]]) -> list[list[float]]:
     return vectors
 
 
-async def _post_embeddings(payload: dict) -> list[list[float]]:
-    # 直连方舟会超时，跟随 HTTPS_PROXY。
-    async with httpx.AsyncClient(timeout=_TIMEOUT, trust_env=True) as client:
-        resp = await client.post(embedding_endpoint(), json=payload, headers=_headers())
-        resp.raise_for_status()
-        return _check_dim(parse_embedding_batch(resp.json()))
+async def _post_embeddings(
+    payload: dict,
+    client: httpx.AsyncClient | None = None,
+) -> list[list[float]]:
+    # 直连方舟会超时，跟随 HTTPS_PROXY；对代理偶发 TLS/连接抖动做有限次退避重试。
+    owns_client = client is None
+    active_client = client or httpx.AsyncClient(timeout=_TIMEOUT, trust_env=True)
+    try:
+        for attempt in range(3):
+            try:
+                resp = await active_client.post(embedding_endpoint(), json=payload, headers=_headers())
+                resp.raise_for_status()
+                return _check_dim(parse_embedding_batch(resp.json()))
+            except (httpx.ConnectError, httpx.TimeoutException, httpx.RemoteProtocolError) as exc:
+                if attempt == 2:
+                    raise
+                delay = 0.5 * (2**attempt)
+                logger.warning("embedding transport error (attempt {}): {}, retry in {}s", attempt + 1, exc, delay)
+                await asyncio.sleep(delay)
+    finally:
+        if owns_client:
+            await active_client.aclose()
+    raise RuntimeError("unreachable")
 
 
 async def _embed_batch(texts: list[str]) -> list[list[float]]:
     if uses_multimodal():
         vectors: list[list[float]] = []
-        for index, text in enumerate(texts):
-            payload = {
-                "model": settings.embedding_model,
-                "input": [{"type": "text", "text": text}],
-                "dimensions": settings.embedding_dim,
-                "encoding_format": "float",
-            }
-            vectors.extend(await _post_embeddings(payload))
-            if index + 1 < len(texts):
-                await asyncio.sleep(0.05)
+        async with httpx.AsyncClient(timeout=_TIMEOUT, trust_env=True) as client:
+            for index, text in enumerate(texts):
+                payload = {
+                    "model": settings.embedding_model,
+                    "input": [{"type": "text", "text": text}],
+                    "dimensions": settings.embedding_dim,
+                    "encoding_format": "float",
+                }
+                vectors.extend(await _post_embeddings(payload, client=client))
+                if index + 1 < len(texts):
+                    await asyncio.sleep(0.05)
         return vectors
     return await _post_embeddings({"model": settings.embedding_model, "input": texts})
 

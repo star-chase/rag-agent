@@ -60,6 +60,10 @@ class Settings(BaseSettings):
     # 真实 embedding 下，余弦相似度低于该值的候选在调用模型前丢弃。0 表示不启用。
     # 假向量没有语义，检索代码会忽略这个值。0.35 只是起点，要用评测集重标定。
     retrieval_min_similarity: float = 0.35
+    # 条件受限查询改写：检索为空，或真实向量下关键词零命中且最高相似度低于该阈值时触发一次改写。
+    query_rewrite_enabled: bool = True
+    query_rewrite_low_sim_threshold: float = 0.45
+    query_rewrite_max_chars: int = 200
     chunk_size: int = 800
     chunk_overlap: int = 100
     embedding_batch_size: int = 16

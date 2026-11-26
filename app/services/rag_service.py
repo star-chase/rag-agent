@@ -16,7 +16,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.db.models import Chunk
-from app.services import embedding_service, rerank_service
+from app.services import embedding_service, query_rewrite_service, rerank_service
+from app.services.query_rewrite_service import QueryRewriter
 
 REFUSAL_TEXT = "知识库中没有相关信息"
 
@@ -26,6 +27,15 @@ class RetrievedChunk:
     chunk: Chunk
     score: float
     similarity: float | None = None
+
+
+@dataclass
+class SearchResult:
+    """带改写元数据的检索结果（供评测与观测使用）。"""
+
+    chunks: list[RetrievedChunk]
+    rewrite_triggered: bool = False
+    rewritten_query: str | None = None
 
 
 async def _vector_search(db: AsyncSession, kb_id: int, query_vec: list[float], limit: int) -> list[Chunk]:
@@ -117,26 +127,21 @@ def _rrf_fuse(
     return [RetrievedChunk(chunk=c, score=scores[c.id]) for c in ranked[:top_k]]
 
 
-async def search_knowledge_base(
+async def _retrieve_once(
     db: AsyncSession,
     kb_id: int,
     query: str,
-    top_k: int | None = None,
-) -> list[RetrievedChunk]:
-    """混合检索入口：向量 + 关键词 + RRF 融合初筛 -> 相似度阈值 -> rerank 精排。"""
-    if top_k is None:
-        top_k = settings.top_k
-    if top_k <= 0:
-        return []
+    top_k: int,
+) -> tuple[list[RetrievedChunk], int]:
+    """执行单轮混合检索（向量 + 关键词 -> RRF -> 余弦相似度阈值过滤）。"""
     query_vec = await embedding_service.embed_query(query)
 
     vector_hits = await _vector_search(db, kb_id, query_vec, limit=top_k * 2)
     keyword_hits = await _keyword_search(db, kb_id, query, limit=top_k * 2)
 
     if not vector_hits and not keyword_hits:
-        return []
+        return [], 0
 
-    # 第一步：RRF 融合（候选扩大到 top_k*2，避免初筛漏掉相关片段）
     fused = _rrf_fuse(vector_hits, keyword_hits, top_k * 2)
     similarities = await _cosine_similarities(db, [item.chunk.id for item in fused], query_vec)
     for item in fused:
@@ -146,12 +151,100 @@ async def search_knowledge_base(
     min_similarity = _min_similarity()
     if min_similarity > 0:
         fused = [item for item in fused if (item.similarity or 0.0) >= min_similarity]
-        if not fused:
-            return []
 
-    # 第二步：rerank 精排（rrf=融合分数；llm=一次请求给全部分数），取最终 top_k
-    reranked = await rerank_service.rerank(query, fused, top_k)
-    return [item.chunk for item in reranked]
+    return fused, len(keyword_hits)
+
+
+def _merge_candidates(
+    primary: list[RetrievedChunk],
+    secondary: list[RetrievedChunk],
+    limit: int,
+) -> list[RetrievedChunk]:
+    """合并原问题与改写后的两轮候选，按 chunk.id 去重并保留更高分，避免误改写洗掉原命中。"""
+    merged: dict[int, RetrievedChunk] = {}
+    for item in (*primary, *secondary):
+        existing = merged.get(item.chunk.id)
+        if existing is None:
+            merged[item.chunk.id] = RetrievedChunk(
+                chunk=item.chunk,
+                score=item.score,
+                similarity=item.similarity,
+            )
+            continue
+        existing.score = max(existing.score, item.score)
+        if item.similarity is not None:
+            if existing.similarity is None or item.similarity > existing.similarity:
+                existing.similarity = item.similarity
+
+    ranked = sorted(merged.values(), key=lambda item: item.score, reverse=True)
+    return ranked[:limit]
+
+
+def _should_trigger_rewrite(fused: list[RetrievedChunk], keyword_hit_count: int) -> bool:
+    if not fused:
+        return True
+    if settings.embedding_mode == "fake":
+        return False
+    threshold = settings.query_rewrite_low_sim_threshold
+    if threshold <= 0 or keyword_hit_count > 0:
+        return False
+    max_sim = max((item.similarity or 0.0 for item in fused), default=0.0)
+    return max_sim < threshold
+
+
+async def search_knowledge_base_with_meta(
+    db: AsyncSession,
+    kb_id: int,
+    query: str,
+    top_k: int | None = None,
+    *,
+    rewriter: QueryRewriter | None = None,
+    allow_rewrite: bool = True,
+) -> SearchResult:
+    """混合检索入口：首轮检索 -> 无结果/低质时受限改写 1 次并合并 -> rerank 精排。"""
+    if top_k is None:
+        top_k = settings.top_k
+    if top_k <= 0 or not query.strip():
+        return SearchResult(chunks=[])
+
+    fused_primary, kw_count = await _retrieve_once(db, kb_id, query, top_k)
+    rewrite_triggered = False
+    rewritten_query: str | None = None
+    candidates = fused_primary
+
+    if allow_rewrite and settings.query_rewrite_enabled and _should_trigger_rewrite(fused_primary, kw_count):
+        rewritten = await query_rewrite_service.rewrite_query(query, rewriter=rewriter)
+        if rewritten:
+            rewrite_triggered = True
+            rewritten_query = rewritten
+            fused_secondary, _ = await _retrieve_once(db, kb_id, rewritten, top_k)
+            candidates = _merge_candidates(fused_primary, fused_secondary, top_k * 2)
+
+    if not candidates:
+        return SearchResult(
+            chunks=[],
+            rewrite_triggered=rewrite_triggered,
+            rewritten_query=rewritten_query,
+        )
+
+    rerank_query = rewritten_query if (not fused_primary and rewritten_query) else query
+    reranked = await rerank_service.rerank(rerank_query, candidates, top_k)
+    return SearchResult(
+        chunks=[item.chunk for item in reranked],
+        rewrite_triggered=rewrite_triggered,
+        rewritten_query=rewritten_query,
+    )
+
+
+async def search_knowledge_base(
+    db: AsyncSession,
+    kb_id: int,
+    query: str,
+    top_k: int | None = None,
+) -> list[RetrievedChunk]:
+    """混合检索默认入口：保持返回 list[RetrievedChunk] 兼容所有调用方。"""
+    result = await search_knowledge_base_with_meta(db, kb_id, query, top_k=top_k)
+    return result.chunks
 
 
 def build_messages(question: str, chunks: list[RetrievedChunk], history: list[dict] | None = None) -> list[dict]:
