@@ -5,7 +5,7 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
-from app.core.deps import get_current_user
+from app.core.deps import get_current_user, get_current_user_short_lived
 from app.db.models import Conversation, User
 from app.db.session import get_db
 from app.schemas.chat import (
@@ -64,18 +64,20 @@ async def ask_stream(
     conv_id: int,
     data: AskRequest,
     request: Request,
-    user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user_short_lived),
 ) -> StreamingResponse:
-    """SSE 流式问答：事件流为 sources -> delta* -> done。"""
+    """SSE 流式问答（两段短事务）：事件流为 sources -> delta* -> done，流式生成期间不占用 DB 连接。"""
     await chat_service.check_rate_limit(user.id, settings.rate_limit_per_minute)
-    conv = await chat_service.get_conversation(db, conv_id, user.id)
+    verified_conv_id, kb_id = await chat_service.prepare_stream_context(user.id, conv_id)
 
     async def event_gen():
-        async for event in chat_service.ask_stream(db, user, conv, data.question):
-            # 客户端断开时停止生成
-            if await request.is_disconnected():
-                break
+        async for event in chat_service.ask_stream_isolated(
+            user.id,
+            verified_conv_id,
+            kb_id,
+            data.question,
+            is_disconnected=request.is_disconnected,
+        ):
             yield f"data: {event}\n\n"
 
     return StreamingResponse(

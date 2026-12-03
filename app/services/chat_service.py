@@ -2,7 +2,7 @@
 import hashlib
 import json
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from uuid import uuid4
 
 from fastapi import HTTPException, status
@@ -12,7 +12,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.redis import get_redis
 from app.db.models import Conversation, KnowledgeBase, Message, User
-from app.services import llm_service, rag_service
+from app.db.session import AsyncSessionLocal
+from app.services import llm_service, query_rewrite_service, rag_service
+from app.services.query_rewrite_service import Contextualizer
 from app.services.rag_service import REFUSAL_TEXT, RetrievedChunk
 
 _WINDOW_SECONDS = 60
@@ -38,6 +40,44 @@ return 1
 def _cache_key(kb_id: int, question: str) -> str:
     digest = hashlib.md5(question.strip().lower().encode("utf-8")).hexdigest()
     return f"qa:{kb_id}:{digest}"
+
+
+def _history_fingerprint(history: list[dict]) -> str:
+    """对最近 4 条多轮对话生成指纹，隔离不同上文下的同名追问缓存。"""
+    tail = [
+        {"role": m.get("role", ""), "content": str(m.get("content", "")).strip()}
+        for m in history[-4:]
+    ]
+    raw = json.dumps(tail, ensure_ascii=False, sort_keys=True)
+    return hashlib.md5(raw.encode("utf-8")).hexdigest()[:12]
+
+
+async def resolve_query_and_cache_key(
+    kb_id: int,
+    question: str,
+    history: list[dict],
+    contextualizer: Contextualizer | None = None,
+) -> tuple[str, str]:
+    """根据对话历史确定检索用 query 与上下文隔离的缓存键。
+
+    - 无历史，或虽有历史但问题本身自包含（不依赖上文）：沿用单轮热点缓存键 `qa:{kb_id}:{md5}`；
+    - 依赖上文的多轮追问：优先做指代消解生成独立检索句并落入 `qa:{kb_id}:ctx:{md5}`；
+      若未启用/改写失败，退化为带历史指纹的 `qa:{kb_id}:hist:{fp}:{md5}`，彻底杜绝跨会话串答。
+    所有键均以 `qa:{kb_id}:` 为前缀，文档变更时仍可被 `invalidate_kb_cache` 统一清理。
+    """
+    if not history or not query_rewrite_service.is_context_dependent_followup(question):
+        return question, _cache_key(kb_id, question)
+
+    standalone = await query_rewrite_service.contextualize_followup_query(
+        question, history, contextualizer=contextualizer
+    )
+    if standalone:
+        digest = hashlib.md5(standalone.strip().lower().encode("utf-8")).hexdigest()
+        return standalone, f"qa:{kb_id}:ctx:{digest}"
+
+    fp = _history_fingerprint(history)
+    digest = hashlib.md5(question.strip().lower().encode("utf-8")).hexdigest()
+    return question, f"qa:{kb_id}:hist:{fp}:{digest}"
 
 
 async def invalidate_kb_cache(kb_id: int) -> None:
@@ -139,24 +179,33 @@ async def _retrieve(db: AsyncSession, kb_id: int, question: str) -> list[Retriev
     return await rag_service.search_knowledge_base(db, kb_id, question)
 
 
-async def ask(db: AsyncSession, user: User, conv: Conversation, question: str) -> dict:
-    """非流式问答（带缓存）。检索为空时直接拒答，不调用模型。"""
+async def ask(
+    db: AsyncSession,
+    user: User,
+    conv: Conversation,
+    question: str,
+    *,
+    contextualizer: Contextualizer | None = None,
+) -> dict:
+    """非流式问答（带多轮指代消解与上下文隔离缓存）。检索为空时直接拒答，不调用模型。"""
     kb_id = await _require_owned_kb(db, user, conv.knowledge_base_id)
-    cache_key = _cache_key(kb_id, question)
+    history = await get_history(db, conv)
+    retrieval_query, cache_key = await resolve_query_and_cache_key(
+        kb_id, question, history, contextualizer=contextualizer
+    )
     cached = await _get_cached_answer(cache_key)
     if cached:
         await _save_message(db, conv.id, "user", question)
         await _save_message(db, conv.id, "assistant", cached["answer"], cached.get("sources"))
         return {"answer": cached["answer"], "sources": cached.get("sources", []), "cached": True}
 
-    chunks = await _retrieve(db, kb_id, question)
+    chunks = await _retrieve(db, kb_id, retrieval_query)
     if not chunks:
         await _save_message(db, conv.id, "user", question)
         await _save_message(db, conv.id, "assistant", REFUSAL_TEXT, [])
         await _set_cached_answer(cache_key, REFUSAL_TEXT, [])
         return {"answer": REFUSAL_TEXT, "sources": [], "cached": False}
 
-    history = await get_history(db, conv)
     messages = rag_service.build_messages(question, chunks, history)
     answer = await llm_service.chat(messages)
     sources = rag_service.format_sources(chunks)
@@ -167,16 +216,133 @@ async def ask(db: AsyncSession, user: User, conv: Conversation, question: str) -
     return {"answer": answer, "sources": sources, "cached": False}
 
 
-async def ask_stream(
-    db: AsyncSession, user: User, conv: Conversation, question: str
+async def prepare_stream_context(
+    user_id: int,
+    conv_id: int,
+    session_factory=None,
+) -> tuple[int, int]:
+    """流式问答前置校验（短事务）：校验会话与知识库归属并立即释放连接，返回 (conv_id, kb_id)。"""
+    factory = session_factory or AsyncSessionLocal
+    async with factory() as db:
+        conv = await get_conversation(db, conv_id, user_id)
+        if conv.knowledge_base_id is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="知识库不存在")
+        owned = await db.scalar(
+            select(KnowledgeBase.id).where(
+                KnowledgeBase.id == conv.knowledge_base_id,
+                KnowledgeBase.owner_id == user_id,
+            )
+        )
+        if owned is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="知识库不存在")
+        return conv.id, int(owned)
+
+
+async def ask_stream_isolated(
+    user_id: int,
+    conv_id: int,
+    kb_id: int,
+    question: str,
+    *,
+    is_disconnected: Callable[[], Awaitable[bool]] | None = None,
+    session_factory=None,
+    contextualizer: Contextualizer | None = None,
 ) -> AsyncIterator[str]:
-    """流式问答：产出 SSE 事件 JSON 字符串（sources -> delta* -> done）。"""
+    """两段短事务流式问答：LLM 流式生成期间完全不持有数据库连接与未提交事务。
+
+    段 1（短事务）：读历史 → 多轮指代/缓存判定 → 检索 → 落库 user 消息并立即 commit 释放连接；
+    流式阶段（零 DB 占用）：按 chunk 推送 LLM delta，检测客户端断开；
+    段 2（短事务）：流式完成后开新短会话落库 assistant 消息并 commit，再写热点缓存。
+    """
+    factory = session_factory or AsyncSessionLocal
+
+    # ---- 段 1：短事务完成历史读取、检索与 user 消息落库 ----
+    messages_for_llm: list[dict] | None = None
+    sources: list[dict] = []
+    cache_key: str = ""
+
+    async with factory() as db:
+        conv = await get_conversation(db, conv_id, user_id)
+        history = await get_history(db, conv)
+        retrieval_query, cache_key = await resolve_query_and_cache_key(
+            kb_id, question, history, contextualizer=contextualizer
+        )
+        cached = await _get_cached_answer(cache_key)
+        if cached:
+            await _save_message(db, conv.id, "user", question)
+            msg = await _save_message(
+                db, conv.id, "assistant", cached["answer"], cached.get("sources")
+            )
+            await db.commit()
+            yield json.dumps({"type": "sources", "sources": cached.get("sources", [])})
+            yield json.dumps({"type": "delta", "text": cached["answer"]})
+            yield json.dumps({"type": "done", "message_id": msg.id, "cached": True})
+            return
+
+        chunks = await _retrieve(db, kb_id, retrieval_query)
+        if not chunks:
+            await _save_message(db, conv.id, "user", question)
+            msg = await _save_message(db, conv.id, "assistant", REFUSAL_TEXT, [])
+            await db.commit()
+            await _set_cached_answer(cache_key, REFUSAL_TEXT, [])
+            yield json.dumps({"type": "sources", "sources": []})
+            yield json.dumps({"type": "delta", "text": REFUSAL_TEXT})
+            yield json.dumps({"type": "done", "message_id": msg.id, "cached": False})
+            return
+
+        sources = rag_service.format_sources(chunks)
+        messages_for_llm = rag_service.build_messages(question, chunks, history)
+        await _save_message(db, conv.id, "user", question)
+        await db.commit()
+
+    # ---- 零 DB 占用的流式生成阶段 ----
+    yield json.dumps({"type": "sources", "sources": sources})
+
+    full_answer: list[str] = []
+    disconnected = False
+    try:
+        async for piece in llm_service.chat_stream(messages_for_llm or []):
+            if is_disconnected is not None and await is_disconnected():
+                disconnected = True
+                break
+            full_answer.append(piece)
+            yield json.dumps({"type": "delta", "text": piece})
+    except Exception as exc:  # noqa: BLE001
+        logger.error("stream error: {}", exc)
+        yield json.dumps({"type": "error", "detail": "生成回答时出错"})
+        return
+
+    if disconnected:
+        return
+
+    # ---- 段 2：新开短事务落库 assistant 消息并提交 ----
+    answer = "".join(full_answer)
+    async with factory() as db:
+        msg = await _save_message(db, conv_id, "assistant", answer, sources)
+        await db.commit()
+        msg_id = msg.id
+
+    await _set_cached_answer(cache_key, answer, sources)
+    yield json.dumps({"type": "done", "message_id": msg_id, "cached": False})
+
+
+async def ask_stream(
+    db: AsyncSession,
+    user: User,
+    conv: Conversation,
+    question: str,
+    *,
+    contextualizer: Contextualizer | None = None,
+) -> AsyncIterator[str]:
+    """兼容旧签名的流式问答入口；HTTP 路由请优先使用 ask_stream_isolated 避免长占连接。"""
     kb_id = await _require_owned_kb(db, user, conv.knowledge_base_id)
-    cache_key = _cache_key(kb_id, question)
+    history = await get_history(db, conv)
+    retrieval_query, cache_key = await resolve_query_and_cache_key(
+        kb_id, question, history, contextualizer=contextualizer
+    )
     cached = await _get_cached_answer(cache_key)
 
     if cached:
-        # 命中缓存：保存消息并原样回放
         await _save_message(db, conv.id, "user", question)
         msg = await _save_message(db, conv.id, "assistant", cached["answer"], cached.get("sources"))
         yield json.dumps({"type": "sources", "sources": cached.get("sources", [])})
@@ -184,7 +350,7 @@ async def ask_stream(
         yield json.dumps({"type": "done", "message_id": msg.id, "cached": True})
         return
 
-    chunks = await _retrieve(db, kb_id, question)
+    chunks = await _retrieve(db, kb_id, retrieval_query)
     if not chunks:
         await _save_message(db, conv.id, "user", question)
         msg = await _save_message(db, conv.id, "assistant", REFUSAL_TEXT, [])
@@ -195,7 +361,6 @@ async def ask_stream(
         return
 
     sources = rag_service.format_sources(chunks)
-    history = await get_history(db, conv)
     messages = rag_service.build_messages(question, chunks, history)
 
     await _save_message(db, conv.id, "user", question)

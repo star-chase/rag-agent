@@ -29,6 +29,26 @@ AsyncSessionLocal = async_sessionmaker(
 )
 
 
+def create_ephemeral_session_factory() -> tuple:
+    """为短生命周期事件循环（如 Celery 每次 asyncio.run）创建独立 NullPool 引擎与会话工厂。
+
+    避免模块级连接池在旧事件循环关闭后残留失效的 asyncpg 连接，导致后续任务触发跨 loop 异常。
+    调用方必须在事件循环退出前 await ephemeral_engine.dispose()。
+    """
+    ephemeral_engine = create_async_engine(
+        settings.database_url,
+        echo=settings.debug,
+        poolclass=NullPool,
+    )
+    factory = async_sessionmaker(
+        bind=ephemeral_engine,
+        class_=AsyncSession,
+        expire_on_commit=False,
+        autoflush=False,
+    )
+    return ephemeral_engine, factory
+
+
 async def get_db() -> AsyncGenerator[AsyncSession, None]:
     """FastAPI 依赖：每个请求一个会话。"""
     async with AsyncSessionLocal() as session:

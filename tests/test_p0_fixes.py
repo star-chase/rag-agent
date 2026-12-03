@@ -1,0 +1,258 @@
+"""P0 架构隐患回归测试：
+- P0-2: Celery 任务跨独立事件循环（多次 asyncio.run）安全使用 DB 与 Redis，不复现跨 loop 崩溃
+- P0-3: 流式问答 ask_stream_isolated 在 LLM 流式生成期间零 DB 会话占用，且两段短事务均正确提交
+- P0-4: 多轮追问指代消解 + 上下文隔离缓存键，避免不同对话上文下的同名追问串答
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from concurrent.futures import ThreadPoolExecutor
+
+from sqlalchemy import select
+
+from app.core.redis import close_redis, get_redis
+from app.db.models import Document, Message
+from app.db.session import AsyncSessionLocal
+from app.services import chat_service, llm_service, rag_service
+from app.services.query_rewrite_service import (
+    is_context_dependent_followup,
+    parse_and_validate_contextualized,
+)
+from app.workers.ingest_tasks import _run_process_document_isolated
+
+
+def test_p0_2_redis_pool_rotates_cleanly_across_separate_event_loops():
+    """在两个独立 asyncio.run() 事件循环中连续调用 get_redis()，连接池应自动重建而不报 loop closed。"""
+
+    def run_in_fresh_loop(key: str, value: str) -> str:
+        async def _op() -> str:
+            r = get_redis()
+            await r.set(key, value, ex=30)
+            got = await r.get(key)
+            await r.delete(key)
+            await close_redis()
+            return str(got)
+
+        return asyncio.run(_op())
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        assert pool.submit(run_in_fresh_loop, "p0:loop:1", "v1").result() == "v1"
+        assert pool.submit(run_in_fresh_loop, "p0:loop:2", "v2").result() == "v2"
+
+
+async def test_p0_2_celery_isolated_runner_survives_consecutive_event_loops(client, auth_headers, db_session):
+    """连续两次在独立新事件循环中执行 _run_process_document_isolated，验证不触发跨 loop asyncpg 报错。"""
+    kb_resp = await client.post("/api/v1/knowledge-bases", json={"name": "Celery跨Loop库"}, headers=auth_headers)
+    kb_id = kb_resp.json()["id"]
+
+    doc_ids: list[int] = []
+    for idx in (1, 2):
+        up = await client.post(
+            f"/api/v1/knowledge-bases/{kb_id}/documents",
+            headers=auth_headers,
+            files={"file": (f"doc-{idx}.txt", f"第 {idx} 篇制度：弹性打卡九点到十点。".encode(), "text/plain")},
+        )
+        assert up.status_code == 201
+        doc_ids.append(up.json()["id"])
+
+    # 在独立工作线程中先后运行两个全新 asyncio.run() 事件循环（模拟 Celery prefork 连续消费两篇文档）
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        for doc_id in doc_ids:
+            pool.submit(lambda d=doc_id: asyncio.run(_run_process_document_isolated(d))).result()
+
+    for doc_id in doc_ids:
+        db_session.expire_all()
+        doc = await db_session.get(Document, doc_id)
+        assert doc is not None
+        assert doc.status == "ready"
+        assert doc.chunk_count > 0
+
+
+async def test_p0_3_ask_stream_holds_zero_db_sessions_during_llm_streaming(
+    client, auth_headers, db_session, monkeypatch
+):
+    """LLM 流式输出期间活跃 DB 会话数必须为 0，且流前后两段短事务均已正确落库。"""
+    kb_resp = await client.post("/api/v1/knowledge-bases", json={"name": "流式短事务库"}, headers=auth_headers)
+    kb_id = kb_resp.json()["id"]
+    await client.post(
+        f"/api/v1/knowledge-bases/{kb_id}/documents",
+        headers=auth_headers,
+        files={"file": ("stream.txt", "年假每年十天，入职满一年即可申请。".encode(), "text/plain")},
+    )
+    conv_id = (
+        await client.post("/api/v1/conversations", json={"knowledge_base_id": kb_id}, headers=auth_headers)
+    ).json()["id"]
+
+    await chat_service.invalidate_kb_cache(kb_id)
+
+    active_sessions = 0
+    sessions_opened = 0
+
+    class TrackingSessionCtx:
+        def __init__(self):
+            self._inner = AsyncSessionLocal()
+
+        async def __aenter__(self):
+            nonlocal active_sessions, sessions_opened
+            active_sessions += 1
+            sessions_opened += 1
+            return await self._inner.__aenter__()
+
+        async def __aexit__(self, exc_type, exc, tb):
+            nonlocal active_sessions
+            try:
+                return await self._inner.__aexit__(exc_type, exc, tb)
+            finally:
+                active_sessions -= 1
+
+    observed_during_llm: list[int] = []
+
+    async def fake_chat_stream(_messages):
+        observed_during_llm.append(active_sessions)
+        yield "年假每年"
+        observed_during_llm.append(active_sessions)
+        yield "十天 [1]。"
+
+    monkeypatch.setattr(llm_service, "chat_stream", fake_chat_stream)
+
+    conv_row = await db_session.execute(select(Document).where(Document.knowledge_base_id == kb_id))
+    assert conv_row.first() is not None
+
+    # 拿到当前用户 id
+    from app.db.models import Conversation
+
+    conv = await db_session.get(Conversation, conv_id)
+    assert conv is not None
+
+    events: list[dict] = []
+    async for raw in chat_service.ask_stream_isolated(
+        conv.user_id,
+        conv_id,
+        kb_id,
+        "年假有几天？",
+        session_factory=TrackingSessionCtx,
+    ):
+        events.append(json.loads(raw))
+
+    assert observed_during_llm == [0, 0], f"LLM 流式期间仍持有 DB 会话: {observed_during_llm}"
+    assert sessions_opened == 2, "应仅开启两段短会话（检索写 user + 结束写 assistant）"
+    assert active_sessions == 0
+    assert events[0]["type"] == "sources"
+    assert events[-1]["type"] == "done"
+
+    # 验证 user 与 assistant 消息均已独立提交落库
+    msgs = list(
+        await db_session.scalars(
+            select(Message).where(Message.conversation_id == conv_id).order_by(Message.id)
+        )
+    )
+    assert [m.role for m in msgs] == ["user", "assistant"]
+    assert msgs[1].content == "年假每年十天 [1]。"
+
+
+def test_p0_4_followup_detection_and_parser():
+    """区分独立自包含问题与依赖上文的追问，避免误伤常规热点缓存。"""
+    assert is_context_dependent_followup("每周工作几天？") is False
+    assert is_context_dependent_followup("出差补贴是多少？") is False
+    assert is_context_dependent_followup("弹性打卡时间是？") is False
+
+    assert is_context_dependent_followup("怎么申请？") is True
+    assert is_context_dependent_followup("那报销呢？") is True
+    assert is_context_dependent_followup("它多少钱？") is True
+    assert is_context_dependent_followup("具体标准是多少？") is True
+    assert is_context_dependent_followup("对比一下两者") is True
+
+    assert parse_and_validate_contextualized("怎么申请？", '{"standalone": "年假怎么申请？"}') == "年假怎么申请？"
+    assert parse_and_validate_contextualized("怎么申请？", '{"standalone": "怎么申请？"}') is None
+
+
+async def test_p0_4_multiturn_followup_cache_isolation_and_contextualization(
+    client, auth_headers, db_session, monkeypatch
+):
+    """同库两个不同上文会话先后追问「怎么申请？」：
+    1. 未开改写时因历史指纹不同绝不串缓存；
+    2. 注入指代消解器时按独立补全句检索各自文档，且数据库仍保留用户原追问。
+    """
+    kb_resp = await client.post("/api/v1/knowledge-bases", json={"name": "多轮隔离库"}, headers=auth_headers)
+    kb_id = kb_resp.json()["id"]
+
+    await client.post(
+        f"/api/v1/knowledge-bases/{kb_id}/documents",
+        headers=auth_headers,
+        files={"file": ("leave.md", "# 年假\n\n年假需提前 3 天在 OA 系统提交年假申请。".encode(), "text/plain")},
+    )
+    await client.post(
+        f"/api/v1/knowledge-bases/{kb_id}/documents",
+        headers=auth_headers,
+        files={"file": ("travel.md", "# 出差\n\n出差需提前 5 天在飞书提交差旅申请。".encode(), "text/plain")},
+    )
+    await chat_service.invalidate_kb_cache(kb_id)
+
+    conv_leave = (
+        await client.post("/api/v1/conversations", json={"knowledge_base_id": kb_id}, headers=auth_headers)
+    ).json()["id"]
+    conv_travel = (
+        await client.post("/api/v1/conversations", json={"knowledge_base_id": kb_id}, headers=auth_headers)
+    ).json()["id"]
+
+    # 各自先聊不同主题作为第 1 轮历史
+    r1 = await client.post(
+        f"/api/v1/conversations/{conv_leave}/ask", json={"question": "年假政策是什么？"}, headers=auth_headers
+    )
+    r2 = await client.post(
+        f"/api/v1/conversations/{conv_travel}/ask", json={"question": "出差政策是什么？"}, headers=auth_headers
+    )
+    assert r1.status_code == 200 and r2.status_code == 200
+
+    # 第 2 轮：两个会话都追问相同的「怎么申请？」（fake 模式下不调外部 LLM，走历史指纹隔离）
+    f1 = (
+        await client.post(
+            f"/api/v1/conversations/{conv_leave}/ask", json={"question": "怎么申请？"}, headers=auth_headers
+        )
+    ).json()
+    f2 = (
+        await client.post(
+            f"/api/v1/conversations/{conv_travel}/ask", json={"question": "怎么申请？"}, headers=auth_headers
+        )
+    ).json()
+    assert f1["cached"] is False
+    assert f2["cached"] is False, "不同上文会话的同名追问绝不能跨会话命中彼此缓存"
+
+    # 测试指代消解链路：注入 contextualizer 把「怎么申请？」按上文补全并用于检索，同时保留用户原问
+    from app.db.models import Conversation, User
+
+    conv_obj = await db_session.get(Conversation, conv_travel)
+    user_obj = await db_session.get(User, conv_obj.user_id)
+    assert conv_obj is not None and user_obj is not None
+
+    seen_retrieval_queries: list[str] = []
+    orig_search = rag_service.search_knowledge_base
+
+    async def spy_search(db, target_kb_id, query, top_k=None):
+        seen_retrieval_queries.append(query)
+        return await orig_search(db, target_kb_id, query, top_k=top_k)
+
+    monkeypatch.setattr(rag_service, "search_knowledge_base", spy_search)
+
+    async def stub_contextualizer(question: str, history: list[dict]) -> str | None:
+        if any("出差" in m["content"] for m in history):
+            return "出差怎么申请？"
+        return None
+
+    res = await chat_service.ask(
+        db_session,
+        user_obj,
+        conv_obj,
+        "具体怎么申请？",
+        contextualizer=stub_contextualizer,
+    )
+    await db_session.commit()
+    assert seen_retrieval_queries == ["出差怎么申请？"]
+    assert any(s["filename"] == "travel.md" for s in res["sources"])
+
+    # 校验落库仍保留用户原始追问而非改写句
+    msgs = await chat_service.list_messages(db_session, conv_obj)
+    user_msgs = [m.content for m in msgs if m.role == "user"]
+    assert user_msgs[-1] == "具体怎么申请？"

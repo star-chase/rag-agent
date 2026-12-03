@@ -334,9 +334,10 @@ def chunk_text(text: str, chunk_size: int | None = None, overlap: int | None = N
 
 # ---------- 主流程 ----------
 
-async def process_document(doc_id: int) -> None:
+async def process_document(doc_id: int, session_factory=None) -> None:
     """执行单篇文档的完整摄入流程（由 Celery worker 异步调用）。"""
-    async with AsyncSessionLocal() as db:
+    factory = session_factory or AsyncSessionLocal
+    async with factory() as db:
         doc = await db.get(Document, doc_id)
         if doc is None:
             logger.warning("document {} not found, skip", doc_id)

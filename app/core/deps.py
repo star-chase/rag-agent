@@ -8,15 +8,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import settings
 from app.core.security import decode_token
 from app.db.models import Document, KnowledgeBase, User
-from app.db.session import get_db
+from app.db.session import AsyncSessionLocal, get_db
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl=f"{settings.api_v1_prefix}/auth/login")
 
 
-async def get_current_user(
-    token: str = Depends(oauth2_scheme),
-    db: AsyncSession = Depends(get_db),
-) -> User:
+async def _load_active_user(db: AsyncSession, token: str) -> User:
     credentials_error = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="无效或过期的凭证",
@@ -32,6 +29,21 @@ async def get_current_user(
     if user is None or not user.is_active:
         raise credentials_error
     return user
+
+
+async def get_current_user(
+    token: str = Depends(oauth2_scheme),
+    db: AsyncSession = Depends(get_db),
+) -> User:
+    return await _load_active_user(db, token)
+
+
+async def get_current_user_short_lived(
+    token: str = Depends(oauth2_scheme),
+) -> User:
+    """短会话鉴权依赖：供 SSE 流式接口使用，查完用户立刻释放数据库连接。"""
+    async with AsyncSessionLocal() as db:
+        return await _load_active_user(db, token)
 
 
 async def get_owned_knowledge_base(
