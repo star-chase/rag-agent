@@ -26,6 +26,7 @@ class Document(TimestampMixin, Base):
     chunk_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
 
     knowledge_base = relationship("KnowledgeBase", back_populates="documents")
+    parent_chunks = relationship("ParentChunk", back_populates="document", cascade="all, delete-orphan")
     chunks = relationship("Chunk", back_populates="document", cascade="all, delete-orphan")
 
     def __repr__(self) -> str:

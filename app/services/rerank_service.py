@@ -148,7 +148,10 @@ async def rerank(
         default_scorer = _cross_encoder_score_batch if mode == "cross_encoder" else _llm_score_batch
         active_scorer = scorer or default_scorer
         try:
-            scores = await active_scorer(query, [item.chunk.content for item in candidates])
+            scores = await active_scorer(
+                query,
+                [getattr(item, "context_content", item.chunk.content) for item in candidates],
+            )
         except Exception as exc:  # noqa: BLE001
             logger.warning("{} rerank scorer failed, keep RRF order: {}", mode, exc)
             scores = None

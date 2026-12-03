@@ -8,7 +8,7 @@
 - 运行环境：真实 PostgreSQL + pgvector（`docker compose up -d postgres`），复用 app 的分块器、查询改写与向量化服务
 - 消融对比：
   - **通道消融**：仅关键词通道 vs 混合检索；
-  - **分块消融**：旧版段落硬切（`chunk_text_legacy`）vs 结构化递归分块（`chunk_document`），量化句中断裂率、跨章节拼接率与长文档检索指标；
+  - **分块消融**：旧版段落硬切（`chunk_text_legacy`）vs 结构化递归分块（`chunk_document`）vs **父子块检索（`chunk_document_parent_child`，Small-to-Big）**，量化句中断裂率、跨章节拼接率与长文档检索指标；
   - **条件改写消融**：关闭改写（`rewrite=off`）vs 开启受限改写（`rewrite=on`），量化错别字子集召回提升、正常问题触发率与延迟增量。
 
 ## 指标定义

@@ -23,13 +23,12 @@ from typing import Any
 
 from sqlalchemy import select
 
-from app.db.models.chunk import Chunk
 from app.db.models.document import DOC_STATUS_READY, Document
 from app.db.models.knowledge_base import KnowledgeBase
 from app.db.models.user import User
 from app.db.session import AsyncSessionLocal
-from app.services import embedding_service, knowledge_base_service, llm_service, rag_service
-from app.services.ingest_service import chunk_document
+from app.services import knowledge_base_service, llm_service, rag_service
+from app.services.ingest_service import persist_document_chunks
 
 # 单个工具结果给模型的字符上限：检索片段太长会把上下文顶爆，超过就截断并说明。
 MAX_RESULT_CHARS = 4000
@@ -211,30 +210,11 @@ async def upload_document(args: dict[str, Any]) -> str:
         db.add(document)
         await db.flush()
 
-        pieces = chunk_document(content)
-        vectors = await embedding_service.embed_texts([piece.content for piece in pieces])
-        for index, (piece, vector) in enumerate(zip(pieces, vectors, strict=True)):
-            meta: dict[str, Any] = {
-                "filename": filename,
-                "chunk_index": index,
-                "chunk_count": len(pieces),
-                "source": "mcp",
-            }
-            if piece.section:
-                meta["section"] = piece.section
-            db.add(
-                Chunk(
-                    document_id=document.id,
-                    knowledge_base_id=kb_id,
-                    seq=index,
-                    content=piece.content,
-                    embedding=vector,
-                    meta=meta,
-                )
-            )
-        document.chunk_count = len(pieces)
+        chunk_count = await persist_document_chunks(
+            db, document, content, extra_meta={"source": "mcp"}
+        )
         await db.commit()
-        document_id, chunk_count = document.id, len(pieces)
+        document_id = document.id
 
     return f"已写入知识库 {kb_id}：document_id={document_id}，{chunk_count} 个分块。"
 

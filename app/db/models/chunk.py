@@ -1,4 +1,4 @@
-"""文本分块模型：携带 embedding 向量，是向量检索的基本单元。"""
+"""文本分块模型：携带 embedding 向量，是向量检索的基本单元；支持可选父子块（Small-to-Big）。"""
 from pgvector.sqlalchemy import HALFVEC, Vector
 from sqlalchemy import ForeignKey, Integer, Text
 from sqlalchemy.dialects.postgresql import JSONB
@@ -16,6 +16,29 @@ def embedding_column():
     return Vector(dim)
 
 
+class ParentChunk(TimestampMixin, Base):
+    """父块模型：保存完整大粒度上下文供精排与 LLM 生成，不存向量、不进入 HNSW/GIN 索引。"""
+
+    __tablename__ = "parent_chunks"
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    document_id: Mapped[int] = mapped_column(
+        ForeignKey("documents.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    knowledge_base_id: Mapped[int] = mapped_column(
+        ForeignKey("knowledge_bases.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    seq: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    meta: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+
+    document = relationship("Document", back_populates="parent_chunks")
+    children = relationship("Chunk", back_populates="parent", cascade="all, delete-orphan")
+
+    def __repr__(self) -> str:
+        return f"<ParentChunk {self.id} doc={self.document_id} seq={self.seq}>"
+
+
 class Chunk(TimestampMixin, Base):
     __tablename__ = "chunks"
 
@@ -26,12 +49,16 @@ class Chunk(TimestampMixin, Base):
     knowledge_base_id: Mapped[int] = mapped_column(
         ForeignKey("knowledge_bases.id", ondelete="CASCADE"), index=True, nullable=False
     )
+    parent_id: Mapped[int | None] = mapped_column(
+        ForeignKey("parent_chunks.id", ondelete="CASCADE"), index=True, nullable=True
+    )
     seq: Mapped[int] = mapped_column(Integer, default=0, nullable=False)  # 块在文档中的顺序
     content: Mapped[str] = mapped_column(Text, nullable=False)
     embedding: Mapped[list[float]] = mapped_column(embedding_column(), nullable=True)
-    meta: Mapped[dict | None] = mapped_column(JSONB, nullable=True)  # 页码/标题等元数据
+    meta: Mapped[dict | None] = mapped_column(JSONB, nullable=True)  # 页码/标题/父子块等元数据
 
     document = relationship("Document", back_populates="chunks")
+    parent = relationship("ParentChunk", back_populates="children")
 
     def __repr__(self) -> str:
         return f"<Chunk {self.id} doc={self.document_id} seq={self.seq}>"

@@ -16,7 +16,7 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
-from app.db.models import Chunk
+from app.db.models import Chunk, ParentChunk
 from app.services import embedding_service, query_rewrite_service, rerank_service
 from app.services.query_rewrite_service import QueryRewriter
 
@@ -29,6 +29,14 @@ class RetrievedChunk:
     chunk: Chunk
     score: float
     similarity: float | None = None
+    parent_id: int | None = None
+    parent_content: str | None = None
+    matched_child_count: int = 1
+
+    @property
+    def context_content(self) -> str:
+        """喂给精排与 LLM 的上下文：父子块模式下返回父块全文，否则返回原块。"""
+        return self.parent_content if self.parent_content is not None else self.chunk.content
 
 
 @dataclass
@@ -279,7 +287,9 @@ async def _retrieve_once(
 ) -> tuple[list[RetrievedChunk], int]:
     """执行单轮混合检索（单条 SQL CTE：向量 + 关键词 + RRF + 余弦相似度过滤）。"""
     query_vec = await embedding_service.embed_query(query)
-    fused, kw_count = await _hybrid_search_cte(db, kb_id, query_vec, query, cand_limit=top_k * 2)
+    # 父子块模式下多召回一档子块，防止兄弟子块合并去重后候选不足
+    cand_limit = top_k * 3 if settings.chunk_strategy == "parent_child" else top_k * 2
+    fused, kw_count = await _hybrid_search_cte(db, kb_id, query_vec, query, cand_limit=cand_limit)
     if not fused:
         return [], 0
 
@@ -289,6 +299,67 @@ async def _retrieve_once(
         fused = [item for item in fused if (item.similarity or 0.0) >= min_similarity]
 
     return fused, kw_count
+
+
+async def _expand_parent_chunks(
+    db: AsyncSession,
+    candidates: list[RetrievedChunk],
+) -> list[RetrievedChunk]:
+    """Small-to-Big 父子块回溯与兄弟子块去重。
+
+    - 若候选均无 parent_id（单层 recursive/legacy 模式），直接零开销原样返回（零额外 SQL）；
+    - 若存在 parent_id：一次性批量查出所有 ParentChunk，将命中同一父块的多个兄弟子块合并为 1 条候选，
+      保留最高分、最高相似度及最相关子块摘要，并把完整父块挂载到 `parent_content` 供精排与 LLM 使用。
+    """
+    parent_ids = {
+        int(item.chunk.parent_id)
+        for item in candidates
+        if getattr(item.chunk, "parent_id", None) is not None
+    }
+    if not parent_ids:
+        return candidates
+
+    parent_rows = list(
+        await db.scalars(select(ParentChunk).where(ParentChunk.id.in_(parent_ids)))
+    )
+    parent_map = {p.id: p for p in parent_rows}
+
+    deduped: dict[tuple[str, int], RetrievedChunk] = {}
+    for item in candidates:
+        pid = getattr(item.chunk, "parent_id", None)
+        parent = parent_map.get(int(pid)) if pid is not None else None
+        if parent is None:
+            key = ("chunk", int(item.chunk.id))
+            if key not in deduped:
+                deduped[key] = RetrievedChunk(
+                    chunk=item.chunk,
+                    score=item.score,
+                    similarity=item.similarity,
+                )
+            continue
+
+        key = ("parent", parent.id)
+        existing = deduped.get(key)
+        if existing is None:
+            deduped[key] = RetrievedChunk(
+                chunk=item.chunk,
+                score=item.score,
+                similarity=item.similarity,
+                parent_id=parent.id,
+                parent_content=parent.content,
+                matched_child_count=1,
+            )
+            continue
+
+        existing.matched_child_count += 1
+        if item.score > existing.score:
+            existing.score = item.score
+            existing.chunk = item.chunk
+        if item.similarity is not None:
+            if existing.similarity is None or item.similarity > existing.similarity:
+                existing.similarity = item.similarity
+
+    return sorted(deduped.values(), key=lambda x: x.score, reverse=True)
 
 
 def _merge_candidates(
@@ -354,7 +425,8 @@ async def search_knowledge_base_with_meta(
             rewrite_triggered = True
             rewritten_query = rewritten
             fused_secondary, _ = await _retrieve_once(db, kb_id, rewritten, top_k)
-            candidates = _merge_candidates(fused_primary, fused_secondary, top_k * 2)
+            merge_limit = top_k * 3 if settings.chunk_strategy == "parent_child" else top_k * 2
+            candidates = _merge_candidates(fused_primary, fused_secondary, merge_limit)
 
     if not candidates:
         return SearchResult(
@@ -362,6 +434,8 @@ async def search_knowledge_base_with_meta(
             rewrite_triggered=rewrite_triggered,
             rewritten_query=rewritten_query,
         )
+
+    candidates = await _expand_parent_chunks(db, candidates)
 
     rerank_query = rewritten_query if (not fused_primary and rewritten_query) else query
     reranked = await rerank_service.rerank(rerank_query, candidates, top_k)
@@ -384,11 +458,12 @@ async def search_knowledge_base(
 
 
 def build_messages(question: str, chunks: list[RetrievedChunk], history: list[dict] | None = None) -> list[dict]:
-    """构造 LLM 消息：系统提示注入检索片段，要求基于引用作答。"""
+    """构造 LLM 消息：系统提示注入检索片段（父子块模式注入完整父块），要求基于引用作答。"""
     context_parts = []
     for i, item in enumerate(chunks, start=1):
         c = item.chunk
-        context_parts.append(f"[{i}] (来源: {c.meta.get('filename', '未知') if c.meta else '未知'})\n{c.content}")
+        filename = c.meta.get("filename", "未知") if c.meta else "未知"
+        context_parts.append(f"[{i}] (来源: {filename})\n{item.context_content}")
 
     system = (
         "你是企业知识库智能助手。请仅依据下面提供的知识片段回答问题；"
@@ -404,14 +479,18 @@ def build_messages(question: str, chunks: list[RetrievedChunk], history: list[di
 
 
 def format_sources(chunks: list[RetrievedChunk]) -> list[dict]:
-    """把检索结果整理为给前端的引用元数据。"""
-    return [
-        {
+    """把检索结果整理为给前端的引用元数据（父子块模式下 snippet 保留精准命中的子块摘录）。"""
+    sources: list[dict] = []
+    for item in chunks:
+        entry: dict = {
             "chunk_id": item.chunk.id,
             "document_id": item.chunk.document_id,
             "filename": (item.chunk.meta or {}).get("filename", ""),
             "snippet": item.chunk.content[:200],
             "score": round(item.score, 4),
         }
-        for item in chunks
-    ]
+        if item.parent_id is not None:
+            entry["parent_id"] = item.parent_id
+            entry["matched_child_count"] = item.matched_child_count
+        sources.append(entry)
+    return sources

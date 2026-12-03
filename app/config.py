@@ -70,8 +70,13 @@ class Settings(BaseSettings):
     query_rewrite_enabled: bool = True
     query_rewrite_low_sim_threshold: float = 0.45
     query_rewrite_max_chars: int = 200
+    chunk_strategy: str = "recursive"  # recursive=单层结构化递归分块；parent_child=父子块(Small-to-Big)
     chunk_size: int = 800
     chunk_overlap: int = 100
+    parent_chunk_size: int = 1200
+    parent_chunk_overlap: int = 150
+    child_chunk_size: int = 300
+    child_chunk_overlap: int = 50
     embedding_batch_size: int = 16
 
     # 限流

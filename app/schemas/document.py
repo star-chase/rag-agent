@@ -34,3 +34,4 @@ class ChunkOut(BaseModel):
     id: int
     seq: int
     content: str
+    parent_id: int | None = None

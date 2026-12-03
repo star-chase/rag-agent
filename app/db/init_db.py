@@ -16,6 +16,7 @@ from app.db.models import (  # noqa: F401  确保模型注册
     Document,
     KnowledgeBase,
     Message,
+    ParentChunk,
     User,
 )
 from app.db.session import AsyncSessionLocal, engine
@@ -60,6 +61,20 @@ async def ensure_embedding_column(conn: AsyncConnection) -> None:
     )
 
 
+async def ensure_chunk_hierarchy_columns(conn: AsyncConnection) -> None:
+    """幂等补齐父子块外键列与索引，兼容已有历史库无缝升级。"""
+    await conn.execute(
+        text(
+            "ALTER TABLE chunks ADD COLUMN IF NOT EXISTS "
+            "parent_id INTEGER REFERENCES parent_chunks(id) ON DELETE CASCADE"
+        )
+    )
+    await conn.execute(text("CREATE INDEX IF NOT EXISTS idx_chunks_parent_id ON chunks (parent_id)"))
+    await conn.execute(
+        text("CREATE INDEX IF NOT EXISTS idx_parent_chunks_kb_id ON parent_chunks (knowledge_base_id)")
+    )
+
+
 async def init() -> None:
     async with engine.begin() as conn:
         # pgvector 扩展；pg_jieba 提供 jiebacfg，关键词路对原文做中文分词。
@@ -67,6 +82,7 @@ async def init() -> None:
         await conn.execute(text("CREATE EXTENSION IF NOT EXISTS pg_jieba"))
         # 建表
         await conn.run_sync(Base.metadata.create_all)
+        await ensure_chunk_hierarchy_columns(conn)
         await ensure_embedding_column(conn)
 
         # 向量检索索引由 ensure_embedding_column 重建。这里不再重复创建。

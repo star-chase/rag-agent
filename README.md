@@ -19,8 +19,8 @@
 | 用户认证 | 注册 / 登录（JWT + bcrypt）；登录表单兼容 OAuth2 Password，供 Swagger Authorize |
 | 按用户隔离的知识库 | 每个用户独立知识库，资源归属校验（越权访问返回 404，不泄露存在性） |
 | 文档管理 | 上传（txt/md/pdf，≤10MB）→ 状态机（pending→processing→ready/failed）→ 删除 |
-| 文档摄入 | PDF 解析（pypdf）、结构化递归分块（chunk_size/overlap 可配）、批量向量化、幂等 HNSW 索引 |
-| RAG 检索 | **单条 SQL CTE 混合检索（pgvector HNSW + `iterative_scan` + `pg_jieba` + RRF）+ 可切换精排（RRF / LLM / Cross-Encoder `/v1/rerank`）** |
+| 文档摄入 | PDF/MD/TXT 解析、**结构化递归分块 + 可切换 Parent-Child 父子块（Small-to-Big）**、OpenAI/豆包多模态双协议分批向量化、`vector`/`halfvec` 自适应 + 幂等 HNSW/GIN 双索引 |
+| RAG 检索 | **单条 SQL CTE 混合检索（pgvector HNSW + `iterative_scan` + `pg_jieba` + RRF）+ 父子块回溯去重 + 可切换精排（RRF / LLM / Cross-Encoder `/v1/rerank`）** |
 | 智能问答 | 基于引用的回答（[1][2] 标注）、引用溯源、无答案拒答、**条件纠错改写 + 多轮追问指代消解** |
 | 流式输出 | **两段短事务 SSE 流式问答**（`sources → delta* → done`，LLM 流式生成期间零 DB 连接占用） |
 | 热点缓存 | 相同问题 1 小时缓存（Redis，按知识库与多轮上文指纹/指代独立隔离，杜绝跨会话串答） |
@@ -207,10 +207,12 @@ users (1) ──────▶ (N) knowledge_bases (owner_id)
   │                      │
   │ (1:N)                ├── (1:N) documents (knowledge_base_id)
   ▼                      │            │
-conversations            │            └── (1:N) chunks (document_id, knowledge_base_id,
-(user_id, kb_id)         │                              content, embedding, meta)
-  │                      │
-  └── (1:N) messages     └── 问答缓存 key: qa:{kb_id}:{md5(question)}
+conversations            │            ├── (1:N) parent_chunks (document_id, knowledge_base_id,
+(user_id, kb_id)         │            │                        seq, content, meta)  # 父块不存向量
+  │                      │            │          ▲ (0..1) parent_id
+  │                      │            └── (1:N) chunks (document_id, knowledge_base_id, parent_id,
+  │                      │                              content, embedding, meta)   # 检索索引单元
+  └── (1:N) messages     └── 问答缓存 key: qa:{kb_id}:* (单轮 / ctx 指代 / hist 指纹)
 ```
 
 - **知识库 ID 怎么存**：`chunks` 表同时存 `document_id` 与冗余的 `knowledge_base_id`（独立索引 `idx_chunks_kb_id`），向量路与关键词路 SQL 都直接按 `chunks.knowledge_base_id = :kb_id` 过滤，避免检索时逐条回表关联 `documents`。
@@ -224,34 +226,88 @@ conversations            │            └── (1:N) chunks (document_id, kno
   - Celery Worker 侧每次 `asyncio.run` 使用任务级 `NullPool` 引擎并配合按运行中事件循环 ID 自动轮换的 Redis 池，杜绝 prefork 进程连续处理多篇文档时触发 `Event loop is closed`。
 - **隔离验证**：[`tests/test_isolation.py`](tests/test_isolation.py) 与 [`tests/test_p0_fixes.py`](tests/test_p0_fixes.py) 覆盖跨用户 HTTP 全端点 404、同用户跨库检索与多轮缓存隔离、流式零 DB 占用、Celery 跨事件循环与 MCP 双传输隔离。
 
-### 摄入流水线（Celery 异步）
+### 摄入流水线：文档解析 → 切块策略（含父子块）→ 向量化与索引落库
 
 ```text
-上传 → 存对象存储 → 建 Document(pending) → Celery 任务
-     → 下载 → 解析(pdf/txt/md) → 结构化递归分块
-     → 批量 Embedding → 写 Chunk(含向量与章节元数据) → Document(ready)
+上传文档 → 存对象存储(MinIO/local) → 建 Document(pending) → Celery 异步任务
+        → 下载 → 解析(pypdf 按页标注 / UTF-8 md,txt)
+        │
+        ├─ CHUNK_STRATEGY=recursive（默认，单层结构化递归分块，800/100）
+        │    └─ 批量 Embedding → 事务替换写入 chunks(parent_id=NULL, embedding, meta)
+        │
+        └─ CHUNK_STRATEGY=parent_child（Small-to-Big 父子块，父 1200/150 → 子 300/50）
+             ├─ 父块直接写入 parent_chunks（纯文本大上下文，不调 Embedding、不入索引）
+             └─ 仅对子块批量 Embedding → 事务替换写入 chunks(parent_id=parent.id, embedding, meta)
+        │
+        └─ 更新 Document(ready, chunk_count) → 提交事务 → 失效 Redis 缓存 qa:{kb_id}:*
 ```
 
-**分块策略（结构化递归分块）**：
-1. 先按 Markdown 标题（`#`~`######`）切分章节并维护标题层级栈，围栏代码块内的 `#` 不误判为标题，**不跨章节拼接正文**；
-2. 章节内按空行切段落并贪心合并，大章节拆出的续块自动补简短 `[章节: ...]` 上下文前缀并写入 `meta["section"]`；
-3. 超长段落按单换行与中英文句末标点递归切分（不切碎 `3.14` / `v1.2` / `foo.md`），相邻块保留句子级 overlap；
-4. 仅当单句仍超过 `chunk_size` 时才退化为字符硬切兜底。
-（未直接上 Semantic Chunking：每句算 Embedding 吞吐开销大且对短条款/代码块边界不稳定；Parent-Child 作为后续候选项。）
+#### 1. 三种分块策略与父子块（Small-to-Big）设计
 
-### 单条 SQL CTE 混合检索 + RRF 融合 + 条件受限改写
+项目自研分块器位于 [`app/services/ingest_service.py`](app/services/ingest_service.py)，支持在**单层结构化递归分块**与**父子块**间按 `CHUNK_STRATEGY` 一键切换，并保留旧版硬切分块器用于评测消融对照：
+
+| 策略（`CHUNK_STRATEGY`） | 核心做法 | 默认参数 | 优点与适用场景 |
+|---|---|---|---|
+| `legacy`（消融基线） | 按空行拆段并贪心合并，超长段按字符硬切 | `800 / 100` | 实现简单，但存在跨章节混杂与句中断裂（仅保留作评测基线） |
+| **`recursive`（默认）** | **四级结构化递归分块**：Markdown 标题栈 → 段落 → 换行/句子 → 字符兜底 | `800 / 100` | 零跨章节拼接、零句中断裂、存储与检索开销最低，适合大多数制度/说明文档 |
+| **`parent_child`（可选）** | **父子块（Small-to-Big）**：父层按结构化分块留足上下文，子层在父块内细切建索引 | 父 `1200 / 150`<br>子 `300 / 50` | **小块高语义密度检索 + 大块完整上下文生成**，解决长文档「块大语义稀释、块小丢失前置条件/例外条款」的矛盾 |
+
+**结构化递归分块（`chunk_document`）的四级保护细节**：
+1. **章节与代码块保护**：按 Markdown ATX 标题（`#`~`######`）切分章节并维护标题层级栈（如 `工程手册 > 数据库变更`）；用状态机识别围栏代码块（`` ``` `` / `~~~`），保证代码块内的 `#` 注释不被误判为标题、代码块内空行不被拆散，且**硬边界绝不跨章节拼接正文**；
+2. **章节上下文注入**：章节内按空行切段落并贪心合并；大章节拆出的续块自动在头部补 `[章节: 路径]` 上下文前缀（带 `< chunk_size // 3` 长度保护防止前缀占满正文），并写入 `chunks.meta["section"]`；
+3. **句子级递归与标点保护**：超长段按单换行 → 中英文句末标点（`。！？；.!?;`）递归切分，英文句号要求后接空白或行尾（**不切碎 `3.14` / `v1.2` / `a@b.com` / `foo.md`**），相邻块保留**完整句子级 overlap**；
+4. **字符硬切兜底**：仅当单个句子本身仍超过 `chunk_size` 时才退化为带 `overlap` 的字符硬切。
+
+**父子块（`chunk_document_parent_child` + 检索期回溯）的工程落点**：
+- **双表解耦、零索引膨胀**：父块存独立表 `parent_chunks`（**不向量化、不进 HNSW/GIN 索引**），`chunks` 仅存可检索的细粒度子块并通过可空外键 `parent_id` 关联父块（`ON DELETE CASCADE`）。短章节/短父块（`≤ child_chunk_size`）直接保留为单个子块，不做无意义拆碎；拆子块前先剥除父块续块前缀，避免出现双重 `[章节: ...]`。
+- **小块检索 → 批量回表 → 兄弟去重 → 大块精排与生成**：
+  1. 检索时单条 SQL CTE 在 `chunks` 上按细粒度子块做 HNSW + `pg_jieba` 召回（父子块模式下候选池自动放宽至 `top_k × 3`，避免兄弟去重后候选不足）；
+  2. `_expand_parent_chunks` 用**单次 `SELECT ... FROM parent_chunks WHERE id IN (...)`** 批量回表（零 N+1 查询）；
+  3. 若同一父块下命中多个兄弟子块，按 `parent_id` **合并去重为 1 条父块上下文**，保留最高 RRF 分、最高余弦相似度、记录 `matched_child_count`，并保留最强命中的子块用于引用展示；
+  4. Rerank（LLM / Cross-Encoder）与 LLM Prompt（`build_messages`）读取完整父块（`context_content`），而返回给前端的 `sources[].snippet` 保留精准命中的**子块摘录**（附带 `parent_id` 与 `matched_child_count`）。
+- **混存兼容**：同一知识库内旧 `recursive` 块（`parent_id IS NULL`）与新 `parent_child` 块可平滑共存；全库无 `parent_id` 时零额外 SQL 查询。
+- **三策略分块消融实测**（`evals/report.md`，13 篇文档 / 34 条查询，含多章节长文档 `engineering-handbook.md`）：
+
+| 策略 | 总索引块数 | 长文档块数 | 最大索引块长 | 跨章节拼接率 | 句中断裂率 | 长文档 Top-1 纯净章节命中率 |
+|---|---:|---:|---:|---:|---:|---:|
+| 旧版段落硬切（`legacy`） | 16 | 4 | 798 | 0.125 | 1.000 | 0.000 |
+| 结构化递归分块（`recursive`） | 17 | 5 | 666 | **0.000** | **0.000** | **1.000** |
+| 父子块检索（`parent_child`，300→1200） | 22 | 10 | 296 | **0.000** | **0.000** | **1.000** |
+
+> 为什么没直接上 Semantic Chunking？每句计算 Embedding 会显著拉高入库成本与延迟，且对制度条文列表/代码块边界不稳定；结构化递归 + 可选父子块在可控成本下已实现 0 跨章节与 0 句中断裂。
+
+#### 2. 向量化与索引落库全链路
+
+向量化与入库实现位于 [`app/services/embedding_service.py`](app/services/embedding_service.py)、[`app/db/models/chunk.py`](app/db/models/chunk.py) 与 [`app/db/init_db.py`](app/db/init_db.py)：
+
+- **双协议自动适配**：根据 `EMBEDDING_BASE_URL` 后缀自动路由：
+  - 标准 OpenAI 兼容 `/embeddings`：批量发送字符串数组，按响应 `index` 排序还原顺序；
+  - 火山方舟豆包多模态 `/embeddings/multimodal`：逐条发送 `{type: "text", text}` 并通过 `dimensions=EMBEDDING_DIM` 指定输出维度（如 1024 维）。
+- **分批节流、退避重试与维度强校验**：
+  - 按 `EMBEDDING_BATCH_SIZE`（默认 `16`）分批请求，批次/多模态请求间隔 `50ms` 节流防触发 429 限流；
+  - 对网络/代理偶发抖动（`ConnectError` / `TimeoutException` / `RemoteProtocolError`）执行最多 3 次指数退避重试（`0.5s → 1s`）；
+  - 每次返回强校验向量维度必须严格等于 `EMBEDDING_DIM`（默认 `1024`），防止模型配置变更导致静默维度污染。
+- **离线确定性伪向量（`EMBEDDING_MODE=fake`）**：对文本按维度索引做 `SHA-256(text:::i)` 哈希并 L2 单位归一化，同一文本永远生成同一向量，无 API Key 也能跑通完整 pgvector 写入、HNSW 检索与 CI 回归。
+- **pgvector 列类型自适应与三类索引**：
+  - `EMBEDDING_DIM ≤ 2000` 使用 `vector(dim)` + `vector_cosine_ops`；`> 2000` 自动切半精度 `halfvec(dim)` + `halfvec_cosine_ops`，突破 pgvector HNSW 2000 维上限；
+  - `chunks` 同表维护 3 类索引：**HNSW 余弦向量索引**（`idx_chunks_embedding_hnsw`，维度未变时 `CREATE INDEX IF NOT EXISTS` 幂等跳过，避免重启无条件全量重建；仅维度变更时才清旧列重建）+ **`pg_jieba` 中文全文倒排 GIN 索引**（`idx_chunks_content_jieba`）+ **`knowledge_base_id` / `parent_id` B-Tree 索引**；
+  - 重新摄入同一文档时在单事务内先删旧 `chunks` 与旧 `parent_chunks`，再原子写入新块并更新 `Document(ready, chunk_count)`，提交后自动清理该知识库的 Redis 问答缓存 `qa:{kb_id}:*`。
+
+### 单条 SQL CTE 混合检索 + RRF 融合 + 父子块回溯 + 条件受限改写
 
 ```text
-         ┌─ 向量检索（pgvector HNSW + iterative_scan）─ Top 2K ─┐
-问题 ────┤                单条 SQL CTE (FULL OUTER JOIN)         ├─▶ RRF 融合 + 余弦阈值过滤
-         └─ 关键词检索（pg_jieba + ts_rank）────────── Top 2K ─┘
+         ┌─ 向量检索（pgvector HNSW + iterative_scan）─ Top 2K/3K ─┐
+问题 ────┤                单条 SQL CTE (FULL OUTER JOIN)           ├─▶ RRF 融合 + 余弦阈值过滤
+         └─ 关键词检索（pg_jieba + ts_rank）────────── Top 2K/3K ─┘
                     │
         ┌─ 有可靠候选 ──────────────────────────────────┐
         └─ 无结果 / 真实向量低质且关键词零命中           │
              └─▶ 受限改写 1 次（仅纠错，保留原问）        │
                   └─▶ 再检索 + 合并去重（仍过阈值） ─────┤
                                                        ▼
-                                          rerank 精排（rrf / llm / cross_encoder）→ LLM 生成（带 [1][2] 引用）
+                                    父子块回溯与兄弟去重（parent_child 模式：子块 → 完整父块）
+                                                       ▼
+                                    rerank 精排（rrf / llm / cross_encoder）→ LLM 生成（带 [1][2] 引用）
 ```
 
 为什么用单条 CTE 混合检索？既兼顾语义相似与专有名词/编号精确命中（RRF 不依赖分数归一化），又把原本 3 次串行 SQL（向量 + 关键词 + 余弦重算）合并为 **1 次数据库往返**。
@@ -262,7 +318,7 @@ conversations            │            └── (1:N) chunks (document_id, kno
 - 改写输出经 JSON 解析 + 长度护栏 + 等价判定（与原问等价直接跳过二次检索），二次结果同样过相似度阈值并与首轮合并去重；最终生成、消息落库始终保留**原问题**，仍无可靠依据则直接拒答。
 
 **两阶段精排**（`RERANK_MODE` 可切换）：
-1. **RRF 融合初筛**：单条 SQL CTE 融合向量 top_k×2 + 关键词 top_k×2 → 取候选 top_k×2（保证召回）；
+1. **RRF 融合初筛**：单条 SQL CTE 融合向量与关键词各 `top_k×2` 候选（`parent_child` 模式放宽至 `top_k×3` 防兄弟子块去重后候选不足），经余弦阈值过滤与父子块回溯去重后再进精排；
 2. **rerank 精排**：
    - `rrf`（默认）：直接按融合分数排序，零成本；
    - `llm`：一次请求让 LLM 给全部候选打 0-10 分（JSON 数组）再排序；解析失败则保留 RRF 顺序；
@@ -281,7 +337,7 @@ conversations            │            └── (1:N) chunks (document_id, kno
 PYTHONPATH=.deps python3 -m pytest -v
 ```
 
-覆盖（**73 passed**）：分块器、密码/JWT、注册登录、知识库归属与多轮缓存隔离、两段短事务流式问答、Celery 跨事件循环、单条 CTE 混合检索、`cross_encoder` 重排、条件改写、MCP `stdio` 与 `Streamable HTTP` 多租户隔离。
+覆盖（**77 passed**）：结构化递归分块、**Parent-Child 父子块切分/批量回表/兄弟去重/级联清理**、密码/JWT、注册登录、知识库归属与多轮缓存隔离、两段短事务流式问答、Celery 跨事件循环、单条 CTE 混合检索、`cross_encoder` 重排、条件改写、MCP `stdio` 与 `Streamable HTTP` 多租户隔离。
 
 ## 🔌 MCP Server（stdio + Streamable HTTP 双传输）
 
@@ -340,21 +396,21 @@ MCP_USER_EMAIL=you@example.com MCP_DEFAULT_KB_ID=1 python -m app.mcp.server
 
 检索质量不靠"感觉还行"，靠固定的语料 + 查询集出一张可对比的表：
 
-- 语料 12 篇 / 查询 24 条（18 条可回答 + 6 条不可回答），跑在真实 PostgreSQL + pgvector 上；
+- 语料 13 篇（12 篇企业制度短文档 + 1 篇多章节长文档 `engineering-handbook.md`）/ 查询 34 条（28 条标准 [22 可回答 + 6 不可回答] + 6 条错别字子集），跑在真实 PostgreSQL + pgvector 上；
 - 指标：Recall@1/@3/@5、MRR@5、nDCG@5（文档级）、不可回答问题的零命中率、引用格式覆盖率、p50/p95 延迟；
-- 通道消融：仅关键词通道 vs 混合检索（向量 + 关键词 + RRF + 精排）。
+- 三组消融：通道消融（仅关键词 vs 混合检索）、**分块消融（`legacy` 硬切 vs `recursive` 递归 vs `parent_child` 父子块）**、条件改写消融（`rewrite=off` vs `rewrite=on`）。
 
 ```bash
 docker compose up -d postgres
 TEST_DB_PORT=5432 TEST_DB_PASSWORD=rag PYTHONPATH=.deps python3 -m evals.run_evals --check --report evals/report.md
 ```
 
-CI 默认 `EMBEDDING_MODE=fake`：向量没有语义，用查询自带的 `terms` 检索，指标只反映**管道行为**，用于回归卡口（关键词通道阈值：`recall@5 ≥ 0.95`、`recall@1 ≥ 0.85`、`MRR@5 ≥ 0.9`、不可回答零命中率 `≥ 0.9`）。下面是 2026-11-05 CI 的离线结果（pg_jieba + fake embedding）：
+CI 默认 `EMBEDDING_MODE=fake`：向量没有语义，用查询自带的 `terms` 检索，指标只反映**管道行为**，用于回归卡口（关键词通道阈值：`recall@5 ≥ 0.95`、`recall@1 ≥ 0.85`、`MRR@5 ≥ 0.9`、不可回答零命中率 `≥ 0.9`）。下面是 2026-12-03 的离线实测结果（pg_jieba + fake embedding，完整报告见 [`evals/report.md`](evals/report.md)）：
 
 | 通道 | Recall@1 | Recall@3 | Recall@5 | MRR@5 | nDCG@5 | p50 (ms) | p95 (ms) |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| 仅关键词通道 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 3.5 | 5.3 |
-| 混合检索 | 0.833 | 0.889 | 1.000 | 0.889 | 0.916 | 7.7 | 710.6 |
+| 仅关键词通道 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 8.9 | 12.0 |
+| 混合检索 | 0.727 | 0.909 | 1.000 | 0.839 | 0.879 | 14.1 | 22.2 |
 
 关键词通道对 6 条不可回答问题的零命中率是 1.000，可回答问题的引用格式覆盖率是 1.000。
 混合通道零命中率是 0.000：fake 模式会关掉 `RETRIEVAL_MIN_SIMILARITY`，拒答靠提示词。p95 被第一条查询的冷启动拉高。
@@ -391,6 +447,7 @@ rag-agent/
 
 ## 🔭 可扩展方向（简历加分）
 
+- [x] Parent-Child 父子块（Small-to-Big，`CHUNK_STRATEGY=parent_child`：子块建索引召回、父块回溯去重供精排与生成）
 - [x] 接入 Cross-Encoder Rerank 接口（`RERANK_MODE=cross_encoder`，兼容 bge-reranker / Jina / SiliconFlow `/v1/rerank`）
 - [x] RAG 质量评测集与消融报告（召回率 / MRR / nDCG / 分块消融 / 条件改写消融，可扩展 RAGAS 生成忠实度）
 - [x] 条件受限纠错改写 + 多轮追问指代消解与上下文隔离缓存

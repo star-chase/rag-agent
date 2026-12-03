@@ -13,7 +13,7 @@ from sqlalchemy import delete
 
 from app.config import settings
 from app.core.storage import get_storage
-from app.db.models import Chunk, Document
+from app.db.models import Chunk, Document, ParentChunk
 from app.db.models.document import (
     DOC_STATUS_FAILED,
     DOC_STATUS_PROCESSING,
@@ -34,6 +34,14 @@ class ChunkPiece:
 
     content: str
     section: str = ""
+
+
+@dataclass(frozen=True)
+class ParentChunkBundle:
+    """父子块结构（Small-to-Big）：大粒度父块供 LLM 生成，细粒度子块建向量/全文索引。"""
+
+    parent: ChunkPiece
+    children: list[ChunkPiece]
 
 # ---------- 解析 ----------
 
@@ -327,9 +335,178 @@ def chunk_document(text: str, chunk_size: int | None = None, overlap: int | None
     return pieces
 
 
+def chunk_document_parent_child(
+    text: str,
+    *,
+    parent_size: int | None = None,
+    parent_overlap: int | None = None,
+    child_size: int | None = None,
+    child_overlap: int | None = None,
+) -> list[ParentChunkBundle]:
+    """父子块分层切分（Small-to-Big）：
+
+    1. 父层：复用结构化递归分块按章节/段落生成大粒度父块（默认 1200 字符），保留完整上下文；
+    2. 子层：在每个父块内部进一步按段落/换行/句子切出高语义密度子块（默认 300 字符）建索引；
+       若父块本身短于 child_size，则直接作为单子块，不做无意义拆碎。
+    """
+    p_size = settings.parent_chunk_size if parent_size is None else parent_size
+    p_ov = settings.parent_chunk_overlap if parent_overlap is None else parent_overlap
+    c_size = settings.child_chunk_size if child_size is None else child_size
+    c_ov = settings.child_chunk_overlap if child_overlap is None else child_overlap
+
+    p_size, p_ov = _validate_chunk_params(p_size, p_ov)
+    c_size, c_ov = _validate_chunk_params(c_size, c_ov)
+    if c_size > p_size:
+        raise ValueError(f"child_chunk_size ({c_size}) 不能大于 parent_chunk_size ({p_size})")
+
+    parents = chunk_document(text, chunk_size=p_size, overlap=p_ov)
+    bundles: list[ParentChunkBundle] = []
+    for parent in parents:
+        # 若父块是续块已带 `[章节: ...]\n`，拆子块前先剥掉前缀再由 _split_section 统一注入，避免重复前缀
+        raw_prefix = f"[章节: {parent.section}]\n" if parent.section else ""
+        clean_body = (
+            parent.content[len(raw_prefix) :]
+            if raw_prefix and parent.content.startswith(raw_prefix)
+            else parent.content
+        )
+        children = _split_section(parent.section, clean_body, c_size, c_ov) or [parent]
+        # 若父块本身带章节前缀且拆出多个子块，确保首子块同样带章节路径（超长路径时遵循 < c_size // 3 保护）
+        if (
+            raw_prefix
+            and parent.content.startswith(raw_prefix)
+            and len(raw_prefix) < c_size // 3
+            and children
+            and not children[0].content.startswith(raw_prefix)
+            and len(raw_prefix) + len(children[0].content) <= c_size
+        ):
+            children[0] = ChunkPiece(content=f"{raw_prefix}{children[0].content}", section=parent.section)
+        bundles.append(ParentChunkBundle(parent=parent, children=children))
+    return bundles
+
+
 def chunk_text(text: str, chunk_size: int | None = None, overlap: int | None = None) -> list[str]:
     """向后兼容的纯文本分块入口，底层走结构化递归分块。"""
     return [piece.content for piece in chunk_document(text, chunk_size=chunk_size, overlap=overlap)]
+
+
+async def persist_document_chunks(
+    db,
+    doc: Document,
+    text: str,
+    *,
+    strategy: str | None = None,
+    extra_meta: dict[str, object] | None = None,
+) -> int:
+    """按配置策略分块、批量向量化并写入数据库（支持 recursive / parent_child / legacy）。
+
+    - recursive（默认）：单层结构化递归分块直接写入 chunks；
+    - parent_child：先落库 parent_chunks（不向量化），再仅对子块批量向量化并写入 chunks(parent_id=parent.id)；
+    - legacy：旧版段落硬切，仅供评测消融对照。
+    """
+    active_strategy = (strategy or settings.chunk_strategy or "recursive").strip().lower()
+    if active_strategy not in {"recursive", "parent_child", "legacy"}:
+        raise ValueError(f"不支持的 chunk_strategy: {active_strategy}")
+
+    await db.execute(delete(Chunk).where(Chunk.document_id == doc.id))
+    await db.execute(delete(ParentChunk).where(ParentChunk.document_id == doc.id))
+
+    base_extra = dict(extra_meta) if extra_meta else {}
+
+    if active_strategy == "parent_child":
+        bundles = chunk_document_parent_child(text)
+        if not bundles:
+            raise ValueError("文档无法分块")
+
+        flat_children: list[tuple[int, int, int, ChunkPiece]] = []
+        parent_rows: list[ParentChunk] = []
+        for p_idx, bundle in enumerate(bundles):
+            p_meta: dict[str, object] = {
+                "filename": doc.filename,
+                "parent_index": p_idx,
+                "parent_count": len(bundles),
+                "child_count": len(bundle.children),
+                "strategy": "parent_child",
+                **base_extra,
+            }
+            if bundle.parent.section:
+                p_meta["section"] = bundle.parent.section
+            parent_row = ParentChunk(
+                document_id=doc.id,
+                knowledge_base_id=doc.knowledge_base_id,
+                seq=p_idx,
+                content=bundle.parent.content,
+                meta=p_meta,
+            )
+            db.add(parent_row)
+            parent_rows.append(parent_row)
+            for c_idx, child_piece in enumerate(bundle.children):
+                flat_children.append((p_idx, c_idx, len(bundle.children), child_piece))
+
+        await db.flush()  # 获取 parent_rows[*].id 供子块外键关联
+        vectors = await embedding_service.embed_texts([item[3].content for item in flat_children])
+        total_children = len(flat_children)
+        for seq, ((p_idx, c_idx, siblings_count, child_piece), vec) in enumerate(
+            zip(flat_children, vectors, strict=True)
+        ):
+            c_meta: dict[str, object] = {
+                "filename": doc.filename,
+                "chunk_index": seq,
+                "chunk_count": total_children,
+                "strategy": "parent_child",
+                "parent_index": p_idx,
+                "parent_count": len(bundles),
+                "child_index_in_parent": c_idx,
+                "child_count_in_parent": siblings_count,
+                **base_extra,
+            }
+            if child_piece.section:
+                c_meta["section"] = child_piece.section
+            db.add(
+                Chunk(
+                    document_id=doc.id,
+                    knowledge_base_id=doc.knowledge_base_id,
+                    parent_id=parent_rows[p_idx].id,
+                    seq=seq,
+                    content=child_piece.content,
+                    embedding=vec,
+                    meta=c_meta,
+                )
+            )
+        doc.chunk_count = total_children
+        return total_children
+
+    pieces: list[ChunkPiece] = (
+        chunk_document(text)
+        if active_strategy == "recursive"
+        else [ChunkPiece(content=c) for c in chunk_text_legacy(text)]
+    )
+    if not pieces:
+        raise ValueError("文档无法分块")
+
+    vectors = await embedding_service.embed_texts([piece.content for piece in pieces])
+    for i, (piece, vec) in enumerate(zip(pieces, vectors, strict=True)):
+        meta: dict[str, object] = {
+            "filename": doc.filename,
+            "chunk_index": i,
+            "chunk_count": len(pieces),
+            "strategy": active_strategy,
+            **base_extra,
+        }
+        if piece.section:
+            meta["section"] = piece.section
+        db.add(
+            Chunk(
+                document_id=doc.id,
+                knowledge_base_id=doc.knowledge_base_id,
+                parent_id=None,
+                seq=i,
+                content=piece.content,
+                embedding=vec,
+                meta=meta,
+            )
+        )
+    doc.chunk_count = len(pieces)
+    return len(pieces)
 
 
 # ---------- 主流程 ----------
@@ -357,41 +534,20 @@ async def process_document(doc_id: int, session_factory=None) -> None:
             if not text.strip():
                 raise ValueError("文档解析结果为空")
 
-            # 3. 分块（结构化递归分块，保留章节路径）
-            pieces = chunk_document(text)
-            if not pieces:
-                raise ValueError("文档无法分块")
-
-            # 4. 向量化（分批）
-            vectors = await embedding_service.embed_texts([piece.content for piece in pieces])
-
-            # 5. 删除旧块（支持重新处理）并写入新块
-            await db.execute(delete(Chunk).where(Chunk.document_id == doc.id))
-            for i, (piece, vec) in enumerate(zip(pieces, vectors, strict=True)):
-                meta: dict[str, object] = {
-                    "filename": doc.filename,
-                    "chunk_index": i,
-                    "chunk_count": len(pieces),
-                }
-                if piece.section:
-                    meta["section"] = piece.section
-                db.add(
-                    Chunk(
-                        document_id=doc.id,
-                        knowledge_base_id=doc.knowledge_base_id,
-                        seq=i,
-                        content=piece.content,
-                        embedding=vec,
-                        meta=meta,
-                    )
-                )
+            # 3-5. 分块 + 批量向量化 + 删除旧块并写入新块（支持 recursive / parent_child）
+            chunk_count = await persist_document_chunks(db, doc, text)
 
             doc.status = DOC_STATUS_READY
-            doc.chunk_count = len(pieces)
+            doc.chunk_count = chunk_count
             doc.error_message = None
             kb_id = doc.knowledge_base_id
             await db.commit()
-            logger.info("document {} ready, {} chunks", doc.id, len(pieces))
+            logger.info(
+                "document {} ready, {} chunks (strategy={})",
+                doc.id,
+                chunk_count,
+                settings.chunk_strategy,
+            )
             from app.services.chat_service import invalidate_kb_cache
 
             await invalidate_kb_cache(kb_id)

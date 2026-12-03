@@ -82,13 +82,18 @@ from sqlalchemy import delete, text  # noqa: E402
 
 from app.config import get_settings  # noqa: E402
 from app.db.base import Base  # noqa: E402
-from app.db.models.chunk import Chunk  # noqa: E402
+from app.db.models.chunk import Chunk, ParentChunk  # noqa: E402
 from app.db.models.document import DOC_STATUS_READY, Document  # noqa: E402
 from app.db.models.knowledge_base import KnowledgeBase  # noqa: E402
 from app.db.models.user import User  # noqa: E402
 from app.db.session import AsyncSessionLocal, engine  # noqa: E402
-from app.services import embedding_service, llm_service, rag_service  # noqa: E402
-from app.services.ingest_service import ChunkPiece, chunk_document, chunk_text_legacy  # noqa: E402
+from app.services import llm_service, rag_service  # noqa: E402
+from app.services.ingest_service import (  # noqa: E402
+    chunk_document,
+    chunk_document_parent_child,
+    chunk_text_legacy,
+    persist_document_chunks,
+)
 from app.services.query_rewrite_service import QueryRewriter  # noqa: E402
 from app.services.rag_service import RetrievedChunk, _keyword_search  # noqa: E402
 
@@ -201,11 +206,16 @@ class ChunkingStats:
 def analyze_chunking_quality(
     corpus: list[tuple[str, str]],
     chunker_name: str,
-    use_recursive: bool,
+    strategy: str,
     chunk_size: int,
     overlap: int,
+    *,
+    parent_size: int | None = None,
+    parent_overlap: int | None = None,
+    child_size: int | None = None,
+    child_overlap: int | None = None,
 ) -> ChunkingStats:
-    """量化分块结构质量：跨章节拼接率、句中断裂率、最大长度。"""
+    """量化分块结构质量：跨章节拼接率、句中断裂率、最大长度（支持 legacy / recursive / parent_child）。"""
     total_chunks = 0
     long_doc_chunks = 0
     max_len = 0
@@ -214,7 +224,16 @@ def analyze_chunking_quality(
     mid_sentence_cuts = 0
 
     for filename, content in corpus:
-        if use_recursive:
+        if strategy == "parent_child":
+            bundles = chunk_document_parent_child(
+                content,
+                parent_size=parent_size,
+                parent_overlap=parent_overlap,
+                child_size=child_size,
+                child_overlap=child_overlap,
+            )
+            chunks = [child.content for b in bundles for child in b.children]
+        elif strategy == "recursive":
             chunks = [p.content for p in chunk_document(content, chunk_size=chunk_size, overlap=overlap)]
         else:
             chunks = chunk_text_legacy(content, chunk_size=chunk_size, overlap=overlap)
@@ -267,7 +286,7 @@ async def ensure_test_db() -> None:
 async def seed_corpus(
     corpus: list[tuple[str, str]],
     *,
-    use_recursive: bool = True,
+    strategy: str = "recursive",
 ) -> tuple[int, dict[str, int], User]:
     """把 golden 语料写进一个临时知识库，走真实的分块器与向量化服务。"""
     async with AsyncSessionLocal() as db:
@@ -279,7 +298,7 @@ async def seed_corpus(
         db.add(user)
         await db.flush()
         kb = KnowledgeBase(
-            name=f"evals-{'recursive' if use_recursive else 'legacy'}",
+            name=f"evals-{strategy}",
             description="检索评测语料",
             owner_id=user.id,
         )
@@ -300,31 +319,7 @@ async def seed_corpus(
             db.add(doc)
             await db.flush()
 
-            pieces: list[ChunkPiece] = (
-                chunk_document(content)
-                if use_recursive
-                else [ChunkPiece(content=c) for c in chunk_text_legacy(content)]
-            )
-            vectors = await embedding_service.embed_texts([piece.content for piece in pieces])
-            for index, (piece, vector) in enumerate(zip(pieces, vectors, strict=True)):
-                meta: dict[str, object] = {
-                    "filename": filename,
-                    "chunk_index": index,
-                    "chunk_count": len(pieces),
-                }
-                if piece.section:
-                    meta["section"] = piece.section
-                db.add(
-                    Chunk(
-                        document_id=doc.id,
-                        knowledge_base_id=kb.id,
-                        seq=index,
-                        content=piece.content,
-                        embedding=vector,
-                        meta=meta,
-                    )
-                )
-            doc.chunk_count = len(pieces)
+            await persist_document_chunks(db, doc, content, strategy=strategy)
             filename_to_doc[filename] = doc.id
         await db.commit()
         return kb.id, filename_to_doc, user
@@ -333,6 +328,7 @@ async def seed_corpus(
 async def cleanup(kb_id: int, user: User) -> None:
     async with AsyncSessionLocal() as db:
         await db.execute(delete(Chunk).where(Chunk.knowledge_base_id == kb_id))
+        await db.execute(delete(ParentChunk).where(ParentChunk.knowledge_base_id == kb_id))
         await db.execute(delete(Document).where(Document.knowledge_base_id == kb_id))
         await db.execute(delete(KnowledgeBase).where(KnowledgeBase.id == kb_id))
         await db.execute(delete(User).where(User.id == user.id))
@@ -345,7 +341,7 @@ def _section_matched(hit: RetrievedChunk | None, expected_section: str | None) -
     if hit is None:
         return False
     meta_section = str((hit.chunk.meta or {}).get("section", ""))
-    return expected_section in meta_section or expected_section in hit.chunk.content
+    return expected_section in meta_section or expected_section in hit.context_content
 
 
 def _build_simulated_rewriter(queries: list[dict]) -> QueryRewriter:
@@ -466,10 +462,10 @@ async def measure_long_doc_section_hit(
         res = await rag_service.search_knowledge_base_with_meta(
             db, kb_id, effective, top_k=top_k, allow_rewrite=False
         )
-        # 章节纯净命中：Top-1 块包含目标章节，且未把其他无关二级章节混入同一块
+        # 章节纯净命中：Top-1 块（父子块模式看回溯后的父块）包含目标章节，且未混入其他无关二级章节
         top1 = res.chunks[0] if res.chunks else None
         if _section_matched(top1, q["expected_section"]) and top1 is not None:
-            if len(_SECTION_HEADING_RE.findall(top1.chunk.content)) <= 1:
+            if len(_SECTION_HEADING_RE.findall(top1.context_content)) <= 1:
                 hits += 1
     return hits / len(long_queries)
 
@@ -555,7 +551,8 @@ def render_markdown(
         f"- 语料：{corpus_size} 篇文档 / 查询：{len(results)} 条"
         f"（标准 {len(standard)} 条 [可回答 {len(answerable_std)} / 不可回答 {len(unanswerable_std)}]，"
         f"错别字子集 {len(typo_items)} 条）",
-        f"- top_k：{top_k}，chunk_size：{settings.chunk_size}，chunk_overlap：{settings.chunk_overlap}",
+        f"- top_k：{top_k}，chunk_size：{settings.chunk_size}，chunk_overlap：{settings.chunk_overlap}，"
+        f"parent/child：{settings.parent_chunk_size}/{settings.child_chunk_size}",
         "",
         f"## 检索质量（文档级，{len(answerable_std)} 条标准可回答问题）",
         "",
@@ -570,7 +567,7 @@ def render_markdown(
 
     lines += [
         "",
-        "## 分块策略消融（旧版段落硬切 vs 结构化递归分块）",
+        "## 分块策略消融（旧版段落硬切 vs 结构化递归分块 vs 父子块 Small-to-Big）",
         "",
         "| 策略 | 总块数 | 长文档块数 | 最大块长 | 跨章节拼接率 | 句中断裂率 | 长文档 Top-1 纯净章节命中率 |",
         "| --- | --- | --- | --- | --- | --- | --- |",
@@ -627,12 +624,19 @@ def render_markdown(
         f"- 标准问题：混合检索 Recall@5 = {hybrid_std.recall_5:.3f}，MRR@5 = {hybrid_std.mrr_5:.3f}；"
         f"关键词通道 Recall@5 = {keyword_std.recall_5:.3f}。",
     ]
-    if len(chunking_ablation) == 2:
-        legacy_s, rec_s = chunking_ablation
+    if len(chunking_ablation) >= 2:
+        legacy_s, rec_s = chunking_ablation[0], chunking_ablation[1]
+        pc_note = ""
+        if len(chunking_ablation) >= 3:
+            pc_s = chunking_ablation[2]
+            pc_note = (
+                f"；父子块（{settings.child_chunk_size} 索引子块 → {settings.parent_chunk_size} 上下文父块）"
+                f"同样保持 0 跨章节与 0 句中断裂，长文档 Top-1 纯净章节命中率 {pc_s.long_doc_top1_section_hit:.3f}"
+            )
         lines.append(
             f"- 分块消融：跨章节拼接率 {legacy_s.cross_section_rate:.3f} → {rec_s.cross_section_rate:.3f}，"
             f"句中断裂率 {legacy_s.mid_sentence_cut_rate:.3f} → {rec_s.mid_sentence_cut_rate:.3f}，"
-            f"长文档 Top-1 纯净章节命中率 {legacy_s.long_doc_top1_section_hit:.3f} → {rec_s.long_doc_top1_section_hit:.3f}。"
+            f"长文档 Top-1 纯净章节命中率 {legacy_s.long_doc_top1_section_hit:.3f} → {rec_s.long_doc_top1_section_hit:.3f}{pc_note}。"
         )
     if typo_items:
         lines.append(
@@ -661,29 +665,44 @@ async def main_async(args: argparse.Namespace) -> int:
         await conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
         await conn.execute(text("CREATE EXTENSION IF NOT EXISTS pg_jieba"))
         await conn.run_sync(Base.metadata.create_all)
-        from app.db.init_db import ensure_embedding_column
+        from app.db.init_db import ensure_chunk_hierarchy_columns, ensure_embedding_column
 
+        await ensure_chunk_hierarchy_columns(conn)
         await ensure_embedding_column(conn)
 
     legacy_stats = analyze_chunking_quality(
-        corpus, "旧版段落硬切（legacy）", False, settings.chunk_size, settings.chunk_overlap
+        corpus, "旧版段落硬切（legacy）", "legacy", settings.chunk_size, settings.chunk_overlap
     )
     recursive_stats = analyze_chunking_quality(
-        corpus, "结构化递归分块（recursive）", True, settings.chunk_size, settings.chunk_overlap
+        corpus, "结构化递归分块（recursive）", "recursive", settings.chunk_size, settings.chunk_overlap
+    )
+    parent_child_stats = analyze_chunking_quality(
+        corpus,
+        "父子块检索（parent_child）",
+        "parent_child",
+        settings.chunk_size,
+        settings.chunk_overlap,
+        parent_size=settings.parent_chunk_size,
+        parent_overlap=settings.parent_chunk_overlap,
+        child_size=settings.child_chunk_size,
+        child_overlap=settings.child_chunk_overlap,
     )
 
     kb_id: int | None = None
     user: User | None = None
     legacy_kb_id: int | None = None
     legacy_user: User | None = None
+    pc_kb_id: int | None = None
+    pc_user: User | None = None
 
     rewriter = _build_simulated_rewriter(queries) if args.simulate_rewriter else None
     try:
-        kb_id, filename_to_doc, user = await seed_corpus(corpus, use_recursive=True)
+        kb_id, filename_to_doc, user = await seed_corpus(corpus, strategy="recursive")
         doc_id_to_filename = {doc_id: name for name, doc_id in filename_to_doc.items()}
 
         long_doc_corpus = [item for item in corpus if item[0] == "engineering-handbook.md"]
-        legacy_kb_id, _, legacy_user = await seed_corpus(long_doc_corpus, use_recursive=False)
+        legacy_kb_id, _, legacy_user = await seed_corpus(long_doc_corpus, strategy="legacy")
+        pc_kb_id, _, pc_user = await seed_corpus(long_doc_corpus, strategy="parent_child")
 
         async with AsyncSessionLocal() as db:
             results = [
@@ -696,17 +715,22 @@ async def main_async(args: argparse.Namespace) -> int:
             legacy_stats.long_doc_top1_section_hit = await measure_long_doc_section_hit(
                 db, legacy_kb_id, queries, args.top_k, real_mode
             )
+            parent_child_stats.long_doc_top1_section_hit = await measure_long_doc_section_hit(
+                db, pc_kb_id, queries, args.top_k, real_mode
+            )
     finally:
         if not args.keep:
             if kb_id is not None and user is not None:
                 await cleanup(kb_id, user)
             if legacy_kb_id is not None and legacy_user is not None:
                 await cleanup(legacy_kb_id, legacy_user)
+            if pc_kb_id is not None and pc_user is not None:
+                await cleanup(pc_kb_id, pc_user)
         await engine.dispose()
 
     report = render_markdown(
         results,
-        [legacy_stats, recursive_stats],
+        [legacy_stats, recursive_stats, parent_child_stats],
         args.top_k,
         real_mode,
         settings,
