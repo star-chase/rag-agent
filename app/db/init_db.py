@@ -54,9 +54,9 @@ async def ensure_embedding_column(conn: AsyncConnection) -> None:
     if normalized != type_sql:
         await conn.execute(text("DROP INDEX IF EXISTS idx_chunks_embedding_hnsw"))
         await conn.execute(text(f"ALTER TABLE chunks ALTER COLUMN embedding TYPE {type_sql} USING NULL"))
-    await conn.execute(text("DROP INDEX IF EXISTS idx_chunks_embedding_hnsw"))
+    # 仅在索引不存在或上方列类型发生变更被删除时才创建，避免每次重启全量重建 HNSW 索引导致停服/CPU 飙升
     await conn.execute(
-        text(f"CREATE INDEX idx_chunks_embedding_hnsw ON chunks USING hnsw (embedding {ops})")
+        text(f"CREATE INDEX IF NOT EXISTS idx_chunks_embedding_hnsw ON chunks USING hnsw (embedding {ops})")
     )
 
 

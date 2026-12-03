@@ -11,6 +11,7 @@
 """
 from dataclasses import dataclass
 
+from loguru import logger
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -20,6 +21,7 @@ from app.services import embedding_service, query_rewrite_service, rerank_servic
 from app.services.query_rewrite_service import QueryRewriter
 
 REFUSAL_TEXT = "知识库中没有相关信息"
+_ALLOWED_ITERATIVE_SCAN_MODES = frozenset({"relaxed_order", "strict_order"})
 
 
 @dataclass
@@ -38,7 +40,33 @@ class SearchResult:
     rewritten_query: str | None = None
 
 
+async def _enable_hnsw_iterative_scan(db: AsyncSession) -> bool:
+    """在当前事务内开启 pgvector 0.8+ hnsw.iterative_scan，缓解多租户单表过滤 HNSW 召回退化。
+
+    使用 SAVEPOINT 隔离，若运行在 pgvector < 0.8 上不支持该参数，回滚子保存点并优雅降级。
+    """
+    mode = (settings.pgvector_iterative_scan or "").strip().lower()
+    if mode not in _ALLOWED_ITERATIVE_SCAN_MODES:
+        return False
+    try:
+        async with db.begin_nested():
+            await db.execute(text(f"SET LOCAL hnsw.iterative_scan = {mode}"))
+        return True
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("pgvector hnsw.iterative_scan unavailable ({}): {}", mode, exc)
+        return False
+
+
+def _vector_literal(vec: list[float]) -> str:
+    return "[" + ",".join(f"{float(v):.8g}" for v in vec) + "]"
+
+
+def _vector_cast_type() -> str:
+    return "halfvec" if settings.embedding_dim > 2000 else "vector"
+
+
 async def _vector_search(db: AsyncSession, kb_id: int, query_vec: list[float], limit: int) -> list[Chunk]:
+    await _enable_hnsw_iterative_scan(db)
     stmt = (
         select(Chunk)
         .where(Chunk.knowledge_base_id == kb_id, Chunk.embedding.is_not(None))
@@ -127,32 +155,140 @@ def _rrf_fuse(
     return [RetrievedChunk(chunk=c, score=scores[c.id]) for c in ranked[:top_k]]
 
 
+def _build_hybrid_cte_sql(vec_type: str):
+    return text(
+        f"""
+        WITH query_terms AS (
+            SELECT string_agg(quote_literal(lexeme), ' | ' ORDER BY ord) AS tsq
+            FROM (
+                SELECT lexeme, row_number() OVER () AS ord
+                FROM unnest(to_tsvector('jiebacfg', :query)) AS t(lexeme, positions)
+                LIMIT :term_limit
+            ) terms
+        ),
+        vector_hits AS (
+            SELECT
+                c.id,
+                ROW_NUMBER() OVER (
+                    ORDER BY c.embedding <=> CAST(:qvec AS {vec_type}) ASC, c.id ASC
+                ) AS v_rank,
+                1.0 - (c.embedding <=> CAST(:qvec AS {vec_type})) AS similarity
+            FROM chunks AS c
+            WHERE c.knowledge_base_id = :kb_id
+              AND c.embedding IS NOT NULL
+            ORDER BY c.embedding <=> CAST(:qvec AS {vec_type}) ASC, c.id ASC
+            LIMIT :cand_limit
+        ),
+        keyword_hits AS (
+            SELECT
+                c.id,
+                ROW_NUMBER() OVER (
+                    ORDER BY ts_rank(to_tsvector('jiebacfg', c.content), to_tsquery('simple', q.tsq)) DESC,
+                             c.id DESC
+                ) AS k_rank
+            FROM chunks AS c
+            CROSS JOIN query_terms AS q
+            WHERE q.tsq IS NOT NULL
+              AND c.knowledge_base_id = :kb_id
+              AND to_tsvector('jiebacfg', c.content) @@ to_tsquery('simple', q.tsq)
+            ORDER BY ts_rank(to_tsvector('jiebacfg', c.content), to_tsquery('simple', q.tsq)) DESC,
+                     c.id DESC
+            LIMIT :cand_limit
+        ),
+        fused AS (
+            SELECT
+                COALESCE(v.id, k.id) AS id,
+                COALESCE(1.0 / (:rrf_k + v.v_rank), 0.0)
+                  + COALESCE(1.0 / (:rrf_k + k.k_rank), 0.0) AS rrf_score,
+                v.similarity AS v_sim,
+                (k.id IS NOT NULL) AS kw_hit
+            FROM vector_hits AS v
+            FULL OUTER JOIN keyword_hits AS k ON v.id = k.id
+        )
+        SELECT
+            f.id,
+            f.rrf_score,
+            COALESCE(
+                f.v_sim,
+                CASE WHEN c.embedding IS NOT NULL
+                     THEN 1.0 - (c.embedding <=> CAST(:qvec AS {vec_type}))
+                     ELSE NULL END
+            ) AS similarity,
+            f.kw_hit
+        FROM fused AS f
+        JOIN chunks AS c ON c.id = f.id
+        ORDER BY f.rrf_score DESC, f.id ASC
+        LIMIT :cand_limit
+        """
+    )
+
+
+async def _hybrid_search_cte(
+    db: AsyncSession,
+    kb_id: int,
+    query_vec: list[float],
+    query: str,
+    cand_limit: int,
+    rrf_k: int = 60,
+) -> tuple[list[RetrievedChunk], int]:
+    """单条 SQL CTE 完成向量召回 + 关键词召回 + RRF 融合 + 余弦相似度计算（1 次查询替代原 3 次串行）。"""
+    await _enable_hnsw_iterative_scan(db)
+    sql = _build_hybrid_cte_sql(_vector_cast_type())
+    rows = (
+        await db.execute(
+            sql,
+            {
+                "kb_id": kb_id,
+                "qvec": _vector_literal(query_vec),
+                "query": query,
+                "cand_limit": cand_limit,
+                "term_limit": 16,
+                "rrf_k": rrf_k,
+            },
+        )
+    ).all()
+    if not rows:
+        return [], 0
+
+    ids = [int(r[0]) for r in rows]
+    kw_count = sum(1 for r in rows if bool(r[3]))
+    chunk_map = {
+        c.id: c
+        for c in await db.scalars(select(Chunk).where(Chunk.id.in_(ids)))
+    }
+    results: list[RetrievedChunk] = []
+    for chunk_id, rrf_score, similarity, _kw_hit in rows:
+        chunk = chunk_map.get(int(chunk_id))
+        if chunk is None:
+            continue
+        results.append(
+            RetrievedChunk(
+                chunk=chunk,
+                score=float(rrf_score),
+                similarity=float(similarity) if similarity is not None else None,
+            )
+        )
+    return results, kw_count
+
+
 async def _retrieve_once(
     db: AsyncSession,
     kb_id: int,
     query: str,
     top_k: int,
 ) -> tuple[list[RetrievedChunk], int]:
-    """执行单轮混合检索（向量 + 关键词 -> RRF -> 余弦相似度阈值过滤）。"""
+    """执行单轮混合检索（单条 SQL CTE：向量 + 关键词 + RRF + 余弦相似度过滤）。"""
     query_vec = await embedding_service.embed_query(query)
-
-    vector_hits = await _vector_search(db, kb_id, query_vec, limit=top_k * 2)
-    keyword_hits = await _keyword_search(db, kb_id, query, limit=top_k * 2)
-
-    if not vector_hits and not keyword_hits:
+    fused, kw_count = await _hybrid_search_cte(db, kb_id, query_vec, query, cand_limit=top_k * 2)
+    if not fused:
         return [], 0
-
-    fused = _rrf_fuse(vector_hits, keyword_hits, top_k * 2)
-    similarities = await _cosine_similarities(db, [item.chunk.id for item in fused], query_vec)
-    for item in fused:
-        item.similarity = similarities.get(item.chunk.id)
 
     # 余弦相似度低于阈值的候选不进精排，也不进模型。RRF 分数只有 0.03 量级，不能当阈值。
     min_similarity = _min_similarity()
     if min_similarity > 0:
         fused = [item for item in fused if (item.similarity or 0.0) >= min_similarity]
 
-    return fused, len(keyword_hits)
+    return fused, kw_count
 
 
 def _merge_candidates(

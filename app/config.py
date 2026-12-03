@@ -53,10 +53,16 @@ class Settings(BaseSettings):
     celery_result_backend: str = "redis://localhost:6379/2"
     celery_task_always_eager: bool = False
 
-    # RAG 检索（rerank_mode: rrf=融合重排；llm=LLM 一次打分重排）
+    # RAG 检索（rerank_mode: rrf=融合重排；llm=LLM 一次打分重排；cross_encoder=专用交叉编码器 API）
     top_k: int = 5
     rerank_top_k: int = 3
     rerank_mode: str = "rrf"
+    rerank_api_url: str = ""
+    rerank_api_key: str = ""
+    rerank_model: str = "BAAI/bge-reranker-v2-m3"
+    rerank_timeout_seconds: float = 10.0
+    # pgvector 0.8+ 过滤检索防召回退化（relaxed_order | strict_order | off）
+    pgvector_iterative_scan: str = "relaxed_order"
     # 真实 embedding 下，余弦相似度低于该值的候选在调用模型前丢弃。0 表示不启用。
     # 假向量没有语义，检索代码会忽略这个值。0.35 只是起点，要用评测集重标定。
     retrieval_min_similarity: float = 0.35

@@ -15,7 +15,9 @@ from __future__ import annotations
 
 import os
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any
 
@@ -52,7 +54,24 @@ class Tool:
         }
 
 
+# HTTP Streamable MCP 模式下按请求协程隔离的租户身份（并发安全，优先于 stdio 静态环境变量）
+_REQUEST_USER_EMAIL: ContextVar[str | None] = ContextVar("mcp_request_user_email", default=None)
+
+
+@contextmanager
+def mcp_identity_context(user_email: str) -> Iterator[None]:
+    """绑定当前异步请求上下文的 MCP 调用者邮箱，退出时自动恢复。"""
+    token = _REQUEST_USER_EMAIL.set(user_email.strip())
+    try:
+        yield
+    finally:
+        _REQUEST_USER_EMAIL.reset(token)
+
+
 def _user_email() -> str:
+    ctx_email = _REQUEST_USER_EMAIL.get()
+    if ctx_email:
+        return ctx_email
     email = os.environ.get("MCP_USER_EMAIL", "").strip()
     if not email:
         raise ToolError("MCP server 未配置 MCP_USER_EMAIL，无法确定检索身份")

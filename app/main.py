@@ -6,7 +6,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
-from app.api.routes import auth, conversations, documents, health, knowledge_bases
+from app.api.routes import auth, conversations, documents, health, knowledge_bases, mcp_http
 from app.config import settings
 from app.core.redis import close_redis
 
@@ -40,6 +40,7 @@ app.include_router(auth.router, prefix=settings.api_v1_prefix)
 app.include_router(knowledge_bases.router, prefix=settings.api_v1_prefix)
 app.include_router(documents.router, prefix=settings.api_v1_prefix)
 app.include_router(conversations.router, prefix=settings.api_v1_prefix)
+app.include_router(mcp_http.router)
 
 # 演示前端：与 API 同源托管（/ 与 /demo 都指向同一份静态资源），前端用相对路径 /api/v1，无需 CORS
 # 挂在所有 API 路由之后，因此 /docs、/api/v1/* 仍优先匹配，不会被静态资源抢走

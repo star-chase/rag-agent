@@ -1,11 +1,11 @@
 """重排（Rerank）服务：对候选片段做最终相关性排序。
 
-两种模式（settings.rerank_mode）：
+三种模式（settings.rerank_mode）：
 - rrf：RRF 融合分数直接作为重排依据（轻量、零成本、默认）；
-- llm：一次请求让 LLM 给全部候选打 0-10 分，按分数降序取 top_k。
-  解析失败时保留 RRF 顺序，并打日志，不把全部分数写成 0。
-
-接口保持简单，后续可替换为 bge-reranker 等交叉编码器模型。
+- llm：一次请求让 LLM 给全部候选打 0-10 分，按分数降序取 top_k；
+- cross_encoder：调用兼容 Cohere / Jina / SiliconFlow / 本地 TEI 的标准 /v1/rerank
+  交叉编码器接口（如 BAAI/bge-reranker-v2-m3），低延迟高精度。
+以上外部精排在未配置、超时或解析失败时均 fail-soft 退回 RRF 顺序。
 """
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+import httpx
 from loguru import logger
 
 from app.config import settings
@@ -74,6 +75,58 @@ async def _llm_score_batch(query: str, contents: list[str]) -> list[float] | Non
     return scores
 
 
+def parse_cross_encoder_response(payload: object, expected: int) -> list[float] | None:
+    """解析标准 /v1/rerank 响应（results: [{index, relevance_score}, ...]），还原为原候选顺序分值。"""
+    if not isinstance(payload, dict):
+        return None
+    results = payload.get("results")
+    if not isinstance(results, list) or not results:
+        return None
+    scores: list[float | None] = [None] * expected
+    for item in results:
+        if not isinstance(item, dict):
+            continue
+        idx = item.get("index")
+        score = item.get("relevance_score", item.get("score"))
+        if isinstance(idx, bool) or not isinstance(idx, int) or not (0 <= idx < expected):
+            continue
+        if isinstance(score, bool) or not isinstance(score, (int, float)):
+            continue
+        scores[idx] = float(score)
+    if any(s is None for s in scores):
+        return None
+    return [float(s) for s in scores if s is not None]
+
+
+async def _cross_encoder_score_batch(query: str, contents: list[str]) -> list[float] | None:
+    """调用兼容 /v1/rerank 协议的交叉编码器服务（如 BGE-Reranker / Jina / SiliconFlow）。"""
+    api_url = settings.rerank_api_url.strip()
+    if not api_url:
+        logger.warning("cross_encoder rerank_api_url not configured, keep RRF order")
+        return None
+    headers = {"Content-Type": "application/json"}
+    if settings.rerank_api_key.strip():
+        headers["Authorization"] = f"Bearer {settings.rerank_api_key.strip()}"
+    body = {
+        "model": settings.rerank_model,
+        "query": query,
+        "documents": [c[:1500] for c in contents],
+        "top_n": len(contents),
+    }
+    try:
+        async with httpx.AsyncClient(timeout=settings.rerank_timeout_seconds) as client:
+            resp = await client.post(api_url, headers=headers, json=body)
+            resp.raise_for_status()
+            payload = resp.json()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("cross_encoder rerank request failed, keep RRF order: {}", exc)
+        return None
+    scores = parse_cross_encoder_response(payload, len(contents))
+    if scores is None:
+        logger.warning("cross_encoder rerank returned invalid payload, keep RRF order")
+    return scores
+
+
 async def rerank(
     query: str,
     candidates: list[RetrievedChunk],
@@ -90,16 +143,18 @@ async def rerank(
     if not candidates or top_k <= 0:
         return []
 
-    if settings.rerank_mode == "llm":
-        scorer = scorer or _llm_score_batch
+    mode = settings.rerank_mode
+    if mode in ("llm", "cross_encoder"):
+        default_scorer = _cross_encoder_score_batch if mode == "cross_encoder" else _llm_score_batch
+        active_scorer = scorer or default_scorer
         try:
-            scores = await scorer(query, [item.chunk.content for item in candidates])
+            scores = await active_scorer(query, [item.chunk.content for item in candidates])
         except Exception as exc:  # noqa: BLE001
-            logger.warning("llm rerank scorer failed, keep RRF order: {}", exc)
+            logger.warning("{} rerank scorer failed, keep RRF order: {}", mode, exc)
             scores = None
         if scores is None or len(scores) != len(candidates):
             if scores is not None:
-                logger.warning("llm rerank score count mismatch, keep RRF order")
+                logger.warning("{} rerank score count mismatch, keep RRF order", mode)
             return [RerankedItem(chunk=item, rerank_score=item.score) for item in candidates[:top_k]]
         scored = [
             RerankedItem(chunk=item, rerank_score=score)
