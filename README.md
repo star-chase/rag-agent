@@ -19,13 +19,14 @@
 | 用户认证 | 注册 / 登录（JWT + bcrypt）；登录表单兼容 OAuth2 Password，供 Swagger Authorize |
 | 按用户隔离的知识库 | 每个用户独立知识库，资源归属校验（越权访问返回 404，不泄露存在性） |
 | 文档管理 | 上传（txt/md/pdf，≤10MB）→ 状态机（pending→processing→ready/failed）→ 删除 |
-| 文档摄入 | PDF 解析（pypdf）、段落感知分块（chunk_size/overlap 可配）、批量向量化 |
-| RAG 检索 | **向量检索 + 关键词检索 + RRF 融合初筛 + rerank 精排**（pgvector HNSW 索引；rerank 支持 RRF/LLM 两种模式） |
-| 智能问答 | 基于引用的回答（[1][2] 标注），引用溯源，无答案时拒答不编造 |
-| 流式输出 | SSE 流式问答（sources → delta* → done 事件流） |
-| 热点缓存 | 相同问题 1 小时缓存（Redis，key 按知识库隔离），命中直接返回 |
+| 文档摄入 | PDF 解析（pypdf）、结构化递归分块（chunk_size/overlap 可配）、批量向量化、幂等 HNSW 索引 |
+| RAG 检索 | **单条 SQL CTE 混合检索（pgvector HNSW + `iterative_scan` + `pg_jieba` + RRF）+ 可切换精排（RRF / LLM / Cross-Encoder `/v1/rerank`）** |
+| 智能问答 | 基于引用的回答（[1][2] 标注）、引用溯源、无答案拒答、**条件纠错改写 + 多轮追问指代消解** |
+| 流式输出 | **两段短事务 SSE 流式问答**（`sources → delta* → done`，LLM 流式生成期间零 DB 连接占用） |
+| 热点缓存 | 相同问题 1 小时缓存（Redis，按知识库与多轮上文指纹/指代独立隔离，杜绝跨会话串答） |
 | 限流 | 滑动窗口限流（Redis 有序集合 + Lua，每用户最近 60 秒 N 次） |
-| 异步任务 | Celery（Redis broker）处理文档摄入，失败自动退避重试（幂等：重复处理会先清旧块） |
+| 异步任务 | Celery（Redis broker）处理文档摄入，**任务级 `NullPool` 引擎 + 跨事件循环自动轮换 Redis 池**，失败自动退避重试 |
+| MCP 接口 | 双向传输复用同一纯函数协议层：本地 **`stdio`**（fd 级 stdout 接管）+ 远程 **Streamable HTTP（`POST /mcp` + Bearer JWT 多租户透传）** |
 | 健康检查 | /health 汇总 DB / Redis / 组件状态 |
 | 部署 | docker-compose 一键启动（自建 Postgres 镜像：pgvector + pg_jieba / redis / minio / api / worker） |
 | 演示前端 | 同源托管在 `/`（`/demo/` 亦可）：登录 / 知识库 / 文档上传与状态 / **查看分块内容** / **SSE 流式问答 + 引用卡片** / 健康检查；零依赖零构建 |
@@ -191,7 +192,8 @@ Docker 方式下镜像里已包含 `app/static/`，直接访问 `http://localhos
 | GET | /conversations | 会话列表 |
 | GET | /conversations/{id}/messages | 消息历史 |
 | POST | /conversations/{id}/ask | 非流式问答 |
-| POST | /conversations/{id}/ask-stream | **SSE 流式问答** |
+| POST | /conversations/{id}/ask-stream | **两段短事务 SSE 流式问答**（流式期零 DB 占用） |
+| POST | /mcp | **MCP Streamable HTTP 单端点**（Bearer JWT 鉴权 + 多租户隔离，挂在根路径） |
 | GET | /health | 健康检查 |
 
 交互式文档：`/docs`（Swagger，支持 Authorize 按钮直接登录）。
@@ -215,8 +217,12 @@ conversations            │            └── (1:N) chunks (document_id, kno
 - **怎么识别查哪个库**：
   - HTTP 问答：会话创建时绑定 `knowledge_base_id`，每次请求经 `get_owned_knowledge_base` / `get_owned_document` / `_require_owned_kb` 校验归属，越权与不存在统一返回 404（不泄露存在性）；
   - MCP / Agent 联动：Agent 可先调 `list_knowledge_bases` 读取当前身份可见的库列表，再按需传入 `kb_id`，服务端 `_resolve_kb_id` 再次强制按 `owner_id` 过滤。
-- **单表 HNSW 过滤的已知边界**：当前所有知识库的向量共存 `chunks` 单表并共用一个 HNSW 索引。若某租户数据量只占全表极小比例，HNSW 图遍历过滤后可能出现有效召回不足；小中规模可通过 pgvector 0.8+ `hnsw.iterative_scan` 或调大 `ef_search` 缓解，大规模多租户场景可按 `knowledge_base_id` 分区。
-- **隔离验证**：[`tests/test_isolation.py`](tests/test_isolation.py) 覆盖跨用户 HTTP 全端点 404、同用户跨库检索与缓存失效隔离，以及 MCP 真实双用户/双库隔离。
+- **单表 HNSW 过滤优化与已知边界**：当前所有知识库的向量共存 `chunks` 单表并共用一个 HNSW 索引。检索前自动在 `SAVEPOINT` 内执行 `SET LOCAL hnsw.iterative_scan = relaxed_order`（可由 `PGVECTOR_ITERATIVE_SCAN` 配置，低版本 pgvector 自动优雅降级），缓解极小租户占比下的过滤召回退化；`init_db` 在维度未变时采用 `CREATE INDEX IF NOT EXISTS` 避免重启无条件重建索引。超大规模多租户场景可进一步按 `knowledge_base_id` 分区。
+- **多轮隔离缓存与两段短事务流式**：
+  - 单轮/自包含问题走 `qa:{kb_id}:{md5}`；多轮依赖上文的追问（如“怎么申请？”、“那报销呢？”）先做受限指代消解落入 `qa:{kb_id}:ctx:{md5}`，未改写则退化为历史指纹键 `qa:{kb_id}:hist:{fp}:{md5}`，彻底避免不同对话上文间的同名追问串答，且所有键统一保留 `qa:{kb_id}:` 前缀支持文档变更一键失效。
+  - `/ask-stream` 采用 `get_current_user_short_lived` + 两段短事务（流前提交 `user` 消息立即释放连接 → LLM 流式期零 DB 会话占用 → 流后新开短事务提交 `assistant` 消息），防止高并发流式请求拖垮连接池。
+  - Celery Worker 侧每次 `asyncio.run` 使用任务级 `NullPool` 引擎并配合按运行中事件循环 ID 自动轮换的 Redis 池，杜绝 prefork 进程连续处理多篇文档时触发 `Event loop is closed`。
+- **隔离验证**：[`tests/test_isolation.py`](tests/test_isolation.py) 与 [`tests/test_p0_fixes.py`](tests/test_p0_fixes.py) 覆盖跨用户 HTTP 全端点 404、同用户跨库检索与多轮缓存隔离、流式零 DB 占用、Celery 跨事件循环与 MCP 双传输隔离。
 
 ### 摄入流水线（Celery 异步）
 
@@ -233,39 +239,34 @@ conversations            │            └── (1:N) chunks (document_id, kno
 4. 仅当单句仍超过 `chunk_size` 时才退化为字符硬切兜底。
 （未直接上 Semantic Chunking：每句算 Embedding 吞吐开销大且对短条款/代码块边界不稳定；Parent-Child 作为后续候选项。）
 
-### 混合检索 + RRF 融合 + 条件受限改写
+### 单条 SQL CTE 混合检索 + RRF 融合 + 条件受限改写
 
 ```text
-         ┌─ 向量检索（pgvector 余弦距离，HNSW 索引）─ 取 top_k×2
-问题 ────┤
-         └─ 关键词检索（pg_jieba / jiebacfg + ts_rank）─ 取 top_k×2
-                    │
-                    ▼
-        RRF 融合 + 余弦相似度阈值过滤（RETRIEVAL_MIN_SIMILARITY）
+         ┌─ 向量检索（pgvector HNSW + iterative_scan）─ Top 2K ─┐
+问题 ────┤                单条 SQL CTE (FULL OUTER JOIN)         ├─▶ RRF 融合 + 余弦阈值过滤
+         └─ 关键词检索（pg_jieba + ts_rank）────────── Top 2K ─┘
                     │
         ┌─ 有可靠候选 ──────────────────────────────────┐
         └─ 无结果 / 真实向量低质且关键词零命中           │
              └─▶ 受限改写 1 次（仅纠错，保留原问）        │
                   └─▶ 再检索 + 合并去重（仍过阈值） ─────┤
                                                        ▼
-                                          rerank 精排 → LLM 生成（带 [1][2] 引用）
+                                          rerank 精排（rrf / llm / cross_encoder）→ LLM 生成（带 [1][2] 引用）
 ```
 
-为什么混合检索？纯向量检索对**专有名词 / 编号 / 精确短语**不敏感；
-纯关键词检索没有语义能力。两者融合 + RRF（不依赖分数可比性，只依赖排序）
-是工程上最稳健的组合。
+为什么用单条 CTE 混合检索？既兼顾语义相似与专有名词/编号精确命中（RRF 不依赖分数归一化），又把原本 3 次串行 SQL（向量 + 关键词 + 余弦重算）合并为 **1 次数据库往返**。
 
-**条件受限查询改写（`QUERY_REWRITE_ENABLED`）**：
-- 正常问题首轮即命中，**不触发改写（零常规延迟增量）**；
-- 仅当首轮无结果，或真实向量下关键词零命中且最高相似度低于 `QUERY_REWRITE_LOW_SIM_THRESHOLD`（默认 0.45）时，最多触发 **1 次**受限改写（仅纠正错别字/形近音近字，禁止发散扩写）；
-- 改写输出经 JSON 解析 + 长度护栏 + 等价判定（与原问等价直接跳过二次检索），二次结果同样过相似度阈值并与首轮合并去重；最终生成、消息落库与缓存键始终保留**原问题**，仍无可靠依据则直接拒答。
+**条件受限查询改写（`QUERY_REWRITE_ENABLED`）与多轮指代消解**：
+- 正常独立问题首轮即命中，**不触发改写（零常规延迟增量）**；
+- 仅当首轮无结果，或真实向量下关键词零命中且最高相似度低于 `QUERY_REWRITE_LOW_SIM_THRESHOLD`（默认 0.45）时，最多触发 **1 次**受限改写（仅纠正错别字/形近音近字，禁止发散扩写）；多轮依赖上文的追问支持先做指代补全再检索；
+- 改写输出经 JSON 解析 + 长度护栏 + 等价判定（与原问等价直接跳过二次检索），二次结果同样过相似度阈值并与首轮合并去重；最终生成、消息落库始终保留**原问题**，仍无可靠依据则直接拒答。
 
 **两阶段精排**（`RERANK_MODE` 可切换）：
-1. **RRF 融合初筛**：向量 top_k×2 + 关键词 top_k×2 → 取候选 top_k×2（保证召回）；
+1. **RRF 融合初筛**：单条 SQL CTE 融合向量 top_k×2 + 关键词 top_k×2 → 取候选 top_k×2（保证召回）；
 2. **rerank 精排**：
    - `rrf`（默认）：直接按融合分数排序，零成本；
    - `llm`：一次请求让 LLM 给全部候选打 0-10 分（JSON 数组）再排序；解析失败则保留 RRF 顺序；
-   - 接口预留批量打分回调，可替换为 bge-reranker 等交叉编码器模型。
+   - `cross_encoder`：调用兼容 Cohere / Jina / SiliconFlow / 本地 TEI 的标准 `/v1/rerank` 交叉编码器接口（配置 `RERANK_API_URL` / `RERANK_API_KEY` / `RERANK_MODEL`，默认 `BAAI/bge-reranker-v2-m3`），未配置或异常时 fail-soft 退回 RRF 顺序。
 
 ### 引用溯源与防幻觉
 
@@ -280,12 +281,14 @@ conversations            │            └── (1:N) chunks (document_id, kno
 PYTHONPATH=.deps python3 -m pytest -v
 ```
 
-覆盖：分块器、密码/JWT、注册登录、知识库归属隔离、文档摄入、缓存命中、SSE 流式。
+覆盖（**73 passed**）：分块器、密码/JWT、注册登录、知识库归属与多轮缓存隔离、两段短事务流式问答、Celery 跨事件循环、单条 CTE 混合检索、`cross_encoder` 重排、条件改写、MCP `stdio` 与 `Streamable HTTP` 多租户隔离。
 
-## 🔌 MCP Server（把检索能力暴露成标准工具）
+## 🔌 MCP Server（stdio + Streamable HTTP 双传输）
 
-MCP（[Model Context Protocol](https://modelcontextprotocol.io/)）让任何 MCP 客户端（Claude Desktop、Cursor、Agent 平台）
-直接把本服务当成工具集来调。这里实现 tools 子集，传输用 stdio：
+MCP（[Model Context Protocol](https://modelcontextprotocol.io/)）让任何 MCP 客户端（Claude Desktop、Cursor、Agent 平台）直接把本服务当成工具集来调。本项目提供**两种传输模式**并复用同一份纯函数 JSON-RPC 2.0 协议层（`app/mcp/server.py::handle_message`）：
+
+- **远程 / 跨容器模式（Streamable HTTP：`POST /mcp`）**：挂载在 FastAPI 根路径，通过标准 `Authorization: Bearer <JWT>` 鉴权，利用 `ContextVar`（`mcp_identity_context`）按请求协程隔离多租户身份，支持无状态水平扩展与并发多用户调用（无需静态 `MCP_USER_EMAIL`；通知类消息返回 `202 Accepted`，响应携带 `MCP-Protocol-Version` 头）；
+- **本机模式（stdio）**：供 Claude Desktop / Cursor / 本地子进程直连，身份由环境变量 `MCP_USER_EMAIL` 指定：
 
 ```bash
 # 自检：打印工具 schema 后退出（不进入协议会话，CI 里跑的就是它）
@@ -329,7 +332,7 @@ MCP_USER_EMAIL=you@example.com MCP_DEFAULT_KB_ID=1 python -m app.mcp.server
 }
 ```
 
-已知限制：只实现 tools（没有 resources / prompts / sampling）；没有 OAuth，身份来自环境变量。
+已知限制：只实现 tools（没有 resources / prompts / sampling）；`stdio` 模式身份来自环境变量，`POST /mcp` Streamable HTTP 模式使用现有 JWT Bearer 鉴权（完整 OAuth 2.1 动态元数据发现留作后续演进）。
 真实向量下，余弦相似度低于 `RETRIEVAL_MIN_SIMILARITY` 的候选不会返回。fake 模式关闭这个阈值，
 混合检索仍可能返回不相关片段，这时拒答靠提示词。
 
@@ -388,11 +391,12 @@ rag-agent/
 
 ## 🔭 可扩展方向（简历加分）
 
-- [ ] 接入 rerank 模型（bge-reranker）替代/叠加 RRF
-- [ ] RAG 质量评测集（召回率 / 忠实度 / 答案相关性）
-- [ ] 文档增量更新与自动重新向量化（webhook / 定时任务）
-- [ ] 多文档混合引用、追问改写（query rewriting）
-- [ ] Prometheus + Grafana 指标面板（检索延迟、token 消耗、缓存命中率）
+- [x] 接入 Cross-Encoder Rerank 接口（`RERANK_MODE=cross_encoder`，兼容 bge-reranker / Jina / SiliconFlow `/v1/rerank`）
+- [x] RAG 质量评测集与消融报告（召回率 / MRR / nDCG / 分块消融 / 条件改写消融，可扩展 RAGAS 生成忠实度）
+- [x] 条件受限纠错改写 + 多轮追问指代消解与上下文隔离缓存
+- [x] MCP Streamable HTTP 单端点（`POST /mcp` + Bearer JWT 多租户透传）
+- [ ] 文档增量更新与 content hash 自动去重重嵌
+- [ ] Prometheus + Grafana / OpenTelemetry GenAI 指标面板
 - [x] 前端演示界面（聊天 + 引用卡片 + 知识库管理，见 `/`）
 
 ## 📄 License
