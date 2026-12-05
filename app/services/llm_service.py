@@ -3,6 +3,7 @@
 只需配 LLM_BASE_URL / LLM_API_KEY / LLM_MODEL，即可接 OpenAI、DeepSeek、通义、Ollama 等任意 OpenAI 兼容服务。
 """
 import asyncio
+import os
 from collections.abc import AsyncIterator
 
 import httpx
@@ -28,6 +29,20 @@ def _fake_answer(messages: list[dict]) -> str:
     return f"（fake 模式）未检索到相关片段。问题：{user_text[:80]}"
 
 
+def _new_async_client() -> httpx.AsyncClient:
+    try:
+        return httpx.AsyncClient(timeout=_TIMEOUT, trust_env=True)
+    except httpx.InvalidURL:
+        proxy = (
+            os.environ.get("HTTPS_PROXY")
+            or os.environ.get("https_proxy")
+            or os.environ.get("HTTP_PROXY")
+            or os.environ.get("http_proxy")
+            or None
+        )
+        return httpx.AsyncClient(timeout=_TIMEOUT, trust_env=False, proxy=proxy)
+
+
 async def chat(messages: list[dict], temperature: float | None = None) -> str:
     """普通（非流式）对话，返回完整文本。"""
     if settings.llm_mode == "fake":
@@ -38,7 +53,7 @@ async def chat(messages: list[dict], temperature: float | None = None) -> str:
         "temperature": temperature if temperature is not None else settings.llm_temperature,
         "stream": False,
     }
-    async with httpx.AsyncClient(timeout=_TIMEOUT, trust_env=True) as client:
+    async with _new_async_client() as client:
         for attempt in range(3):
             try:
                 resp = await client.post(
@@ -69,7 +84,7 @@ async def chat_stream(messages: list[dict], temperature: float | None = None) ->
         "temperature": temperature if temperature is not None else settings.llm_temperature,
         "stream": True,
     }
-    async with httpx.AsyncClient(timeout=_TIMEOUT, trust_env=True) as client:
+    async with _new_async_client() as client:
         async with client.stream(
             "POST", f"{settings.llm_base_url}/chat/completions", json=payload, headers=_headers()
         ) as resp:

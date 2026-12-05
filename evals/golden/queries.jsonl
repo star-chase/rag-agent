@@ -1,34 +1,34 @@
-{"id": "q01", "question": "公司年假有多少天，可以结转吗？", "terms": ["年假", "结转"], "relevant": ["leave-policy.md"], "answerable": true}
-{"id": "q02", "question": "病假需要什么证明？", "terms": ["病假", "医院证明"], "relevant": ["leave-policy.md"], "answerable": true}
-{"id": "q03", "question": "出差住宿标准和餐补是多少？", "terms": ["住宿标准", "餐补"], "relevant": ["expense-policy.md"], "answerable": true}
-{"id": "q04", "question": "报销流程走完多久打款？", "terms": ["报销", "打款"], "relevant": ["expense-policy.md"], "answerable": true}
-{"id": "q05", "question": "新人入职要完成哪些培训？", "terms": ["入职", "安全培训"], "relevant": ["onboarding.md"], "answerable": true}
-{"id": "q06", "question": "密码长度要求是什么，生产库怎么访问？", "terms": ["密码", "堡垒机"], "relevant": ["security-policy.md"], "answerable": true}
-{"id": "q07", "question": "加班后调休怎么算？", "terms": ["加班", "调休"], "relevant": ["overtime.md"], "answerable": true}
-{"id": "q08", "question": "远程办公的核心会议时间是什么时候？", "terms": ["远程办公", "核心会议"], "relevant": ["remote-work.md"], "answerable": true}
-{"id": "q09", "question": "绩效考核和奖金系数怎么挂钩？", "terms": ["绩效考核", "奖金"], "relevant": ["performance.md"], "answerable": true}
-{"id": "q10", "question": "自评和绩效面谈的时间要求？", "terms": ["自评", "面谈"], "relevant": ["performance.md"], "answerable": true}
-{"id": "q11", "question": "IT 工单多久响应？", "terms": ["工单", "响应时间"], "relevant": ["it-support.md"], "answerable": true}
-{"id": "q12", "question": "学习补贴和认证考试怎么报销？", "terms": ["学习补贴", "认证考试"], "relevant": ["training.md"], "answerable": true}
-{"id": "q13", "question": "出差申请和工作日志有什么要求？", "terms": ["出差申请", "工作日志"], "relevant": ["travel.md"], "answerable": true}
-{"id": "q14", "question": "每月几号发薪，工资条怎么发？", "terms": ["发薪", "工资条"], "relevant": ["salary.md"], "answerable": true}
-{"id": "q15", "question": "门禁卡补办和停车位怎么申请？", "terms": ["门禁卡", "停车位"], "relevant": ["faq.md"], "answerable": true}
-{"id": "q16", "question": "社保和公积金的基数是怎样的？", "terms": ["社保", "公积金"], "relevant": ["salary.md"], "answerable": true}
-{"id": "q17", "question": "内部培训多久一次？", "terms": ["内部培训", "学习补贴"], "relevant": ["training.md"], "answerable": true}
-{"id": "q18", "question": "出差报告和费用明细什么时候提交？", "terms": ["出差报告", "费用明细"], "relevant": ["travel.md"], "answerable": true}
+{"id": "q01", "question": "公司年假有多少天，可以结转吗？", "terms": ["年假", "结转"], "relevant": ["leave-policy.md"], "answerable": true, "expected_facts": ["10", "15", "3月31日"]}
+{"id": "q02", "question": "病假需要什么证明？", "terms": ["病假", "医院证明"], "relevant": ["leave-policy.md"], "answerable": true, "expected_facts": ["医院证明", "80%"]}
+{"id": "q03", "question": "出差住宿标准和餐补是多少？", "terms": ["住宿标准", "餐补"], "relevant": ["expense-policy.md"], "answerable": true, "expected_facts": ["600", "400", "100"]}
+{"id": "q04", "question": "报销流程走完多久打款？", "terms": ["报销", "打款"], "relevant": ["expense-policy.md"], "answerable": true, "expected_facts": ["10个工作日", "5个工作日"]}
+{"id": "q05", "question": "新人入职要完成哪些培训？", "terms": ["入职", "安全培训"], "relevant": ["onboarding.md"], "answerable": true, "expected_facts": ["安全培训", "企业邮箱"]}
+{"id": "q06", "question": "密码长度要求是什么，生产库怎么访问？", "terms": ["密码", "堡垒机"], "relevant": ["security-policy.md"], "answerable": true, "expected_facts": ["12", "90", "堡垒机"]}
+{"id": "q07", "question": "加班后调休怎么算？", "terms": ["加班", "调休"], "relevant": ["overtime.md"], "answerable": true, "expected_facts": ["2小时", "60天"]}
+{"id": "q08", "question": "远程办公的核心会议时间是什么时候？", "terms": ["远程办公", "核心会议"], "relevant": ["remote-work.md"], "answerable": true, "expected_facts": ["10:00", "16:00"]}
+{"id": "q09", "question": "绩效考核和奖金系数怎么挂钩？", "terms": ["绩效考核", "奖金"], "relevant": ["performance.md"], "answerable": true, "expected_facts": ["1.5", "1.0", "0.5"]}
+{"id": "q10", "question": "自评和绩效面谈的时间要求？", "terms": ["自评", "面谈"], "relevant": ["performance.md"], "answerable": true, "expected_facts": ["5个工作日", "10个工作日"]}
+{"id": "q11", "question": "IT 工单多久响应？", "terms": ["工单", "响应时间"], "relevant": ["it-support.md"], "answerable": true, "expected_facts": ["4小时", "30分钟"]}
+{"id": "q12", "question": "学习补贴和认证考试怎么报销？", "terms": ["学习补贴", "认证考试"], "relevant": ["training.md"], "answerable": true, "expected_facts": ["3000", "全额", "15个工作日"]}
+{"id": "q13", "question": "出差申请和工作日志有什么要求？", "terms": ["出差申请", "工作日志"], "relevant": ["travel.md"], "answerable": true, "expected_facts": ["3个工作日", "10个工作日", "每天"]}
+{"id": "q14", "question": "每月几号发薪，工资条怎么发？", "terms": ["发薪", "工资条"], "relevant": ["salary.md"], "answerable": true, "expected_facts": ["10日", "前一天"]}
+{"id": "q15", "question": "门禁卡补办和停车位怎么申请？", "terms": ["门禁卡", "停车位"], "relevant": ["faq.md"], "answerable": true, "expected_facts": ["50", "3个工作日", "行政系统"]}
+{"id": "q16", "question": "社保和公积金的基数是怎样的？", "terms": ["社保", "公积金"], "relevant": ["salary.md"], "answerable": true, "expected_facts": ["上一年度月平均工资", "7月"]}
+{"id": "q17", "question": "内部培训多久一次？", "terms": ["内部培训", "学习补贴"], "relevant": ["training.md"], "answerable": true, "expected_facts": ["每月一次"]}
+{"id": "q18", "question": "出差报告和费用明细什么时候提交？", "terms": ["出差报告", "费用明细"], "relevant": ["travel.md"], "answerable": true, "expected_facts": ["一周内"]}
 {"id": "q19", "question": "公司期权的行权价怎么确定？", "terms": ["期权", "行权价"], "relevant": [], "answerable": false}
 {"id": "q20", "question": "婚假和陪产假有多少天？", "terms": ["婚假", "陪产假"], "relevant": [], "answerable": false}
 {"id": "q21", "question": "公司有通勤班车吗？", "terms": ["通勤班车", "路线"], "relevant": [], "answerable": false}
 {"id": "q22", "question": "公司提供托育服务吗？", "terms": ["托育", "幼儿园"], "relevant": [], "answerable": false}
 {"id": "q23", "question": "办公室可以带宠物吗？", "terms": ["宠物", "宠物友好"], "relevant": [], "answerable": false}
 {"id": "q24", "question": "有住房津贴或宿舍吗？", "terms": ["住房津贴", "宿舍"], "relevant": [], "answerable": false}
-{"id": "q25", "question": "线上灰度发布分几个阶段，错误率超过多少会中止放量？", "terms": ["灰度发布", "5xx"], "relevant": ["engineering-handbook.md"], "answerable": true, "category": "long_doc", "expected_section": "二、线上发布与灰度策略"}
-{"id": "q26", "question": "超过 100 万行的大表建索引有什么要求，破坏性删表怎么下线？", "terms": ["CONCURRENTLY", "两阶段下线"], "relevant": ["engineering-handbook.md"], "answerable": true, "category": "long_doc", "expected_section": "三、数据库变更与索引治理"}
-{"id": "q27", "question": "P0 级故障要求几分钟内响应，复盘报告要在多久内完成？", "terms": ["P0", "复盘"], "relevant": ["engineering-handbook.md"], "answerable": true, "category": "long_doc", "expected_section": "四、线上故障分级与 SLA 响应"}
-{"id": "q28", "question": "主值班人多久未确认高优告警会升级呼叫备值班人？", "terms": ["值班", "备值班人"], "relevant": ["engineering-handbook.md"], "answerable": true, "category": "long_doc", "expected_section": "五、值班轮换与告警升级机制"}
-{"id": "q29", "question": "公司年价有多少天，可以节转吗？", "clean_question": "公司年假有多少天，可以结转吗？", "terms": ["年价", "节转"], "relevant": ["leave-policy.md"], "answerable": true, "category": "typo"}
-{"id": "q30", "question": "出差住素标准和餐不多少？", "clean_question": "出差住宿标准和餐补是多少？", "terms": ["住素", "餐不"], "relevant": ["expense-policy.md"], "answerable": true, "category": "typo"}
-{"id": "q31", "question": "保销流程走完多久打宽？", "clean_question": "报销流程走完多久打款？", "terms": ["保销", "打宽"], "relevant": ["expense-policy.md"], "answerable": true, "category": "typo"}
-{"id": "q32", "question": "加班后条休怎么算？", "clean_question": "加班后调休怎么算？", "terms": ["条休", "加班"], "relevant": ["overtime.md"], "answerable": true, "category": "typo"}
+{"id": "q25", "question": "线上灰度发布分几个阶段，错误率超过多少会中止放量？", "terms": ["灰度发布", "5xx"], "relevant": ["engineering-handbook.md"], "answerable": true, "category": "long_doc", "expected_section": "二、线上发布与灰度策略", "expected_facts": ["5%", "30%", "0.5%"]}
+{"id": "q26", "question": "超过 100 万行的大表建索引有什么要求，破坏性删表怎么下线？", "terms": ["CONCURRENTLY", "两阶段下线"], "relevant": ["engineering-handbook.md"], "answerable": true, "category": "long_doc", "expected_section": "三、数据库变更与索引治理", "expected_facts": ["CONCURRENTLY", "两阶段下线", "7天"]}
+{"id": "q27", "question": "P0 级故障要求几分钟内响应，复盘报告要在多久内完成？", "terms": ["P0", "复盘"], "relevant": ["engineering-handbook.md"], "answerable": true, "category": "long_doc", "expected_section": "四、线上故障分级与 SLA 响应", "expected_facts": ["5分钟", "48小时"]}
+{"id": "q28", "question": "主值班人多久未确认高优告警会升级呼叫备值班人？", "terms": ["值班", "备值班人"], "relevant": ["engineering-handbook.md"], "answerable": true, "category": "long_doc", "expected_section": "五、值班轮换与告警升级机制", "expected_facts": ["5分钟", "备值班人"]}
+{"id": "q29", "question": "公司年价有多少天，可以节转吗？", "clean_question": "公司年假有多少天，可以结转吗？", "terms": ["年价", "节转"], "relevant": ["leave-policy.md"], "answerable": true, "category": "typo", "expected_facts": ["10", "3月31日"]}
+{"id": "q30", "question": "出差住素标准和餐不多少？", "clean_question": "出差住宿标准和餐补是多少？", "terms": ["住素", "餐不"], "relevant": ["expense-policy.md"], "answerable": true, "category": "typo", "expected_facts": ["600", "400", "100"]}
+{"id": "q31", "question": "保销流程走完多久打宽？", "clean_question": "报销流程走完多久打款？", "terms": ["保销", "打宽"], "relevant": ["expense-policy.md"], "answerable": true, "category": "typo", "expected_facts": ["5个工作日"]}
+{"id": "q32", "question": "加班后条休怎么算？", "clean_question": "加班后调休怎么算？", "terms": ["条休", "加班"], "relevant": ["overtime.md"], "answerable": true, "category": "typo", "expected_facts": ["2小时", "60天"]}
 {"id": "q33", "question": "公司有通勒班车吗？", "clean_question": "公司有通勤班车吗？", "terms": ["通勒班车"], "relevant": [], "answerable": false, "category": "typo"}
 {"id": "q34", "question": "办公室可以代宠物吗？", "clean_question": "办公室可以带宠物吗？", "terms": ["代宠物"], "relevant": [], "answerable": false, "category": "typo"}

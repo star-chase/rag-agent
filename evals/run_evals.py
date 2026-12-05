@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
 """RAG Agent 检索质量评测（evals）。
 
-跑在真实的 PostgreSQL + pgvector 上，复用 app 的分块器、查询改写、向量化、混合检索与 RRF/精排，
+跑在真实的 PostgreSQL + pgvector 上，复用 app 的分块器、查询改写、向量化、单条 CTE 混合检索与 RRF/精排，
 对着 `evals/golden/` 里固定的语料与查询集算指标：
 
 - 检索质量：Recall@1 / @3 / @5、MRR@5、nDCG@5（文档级）
 - 通道消融：关键词通道 vs 混合检索（向量 + 关键词 + RRF + 精排）
-- 分块消融：旧版段落硬切（legacy）vs 结构化递归分块（recursive），含跨章节拼接率、句中断裂率与长文档章节命中率
-- 条件改写消融：关闭改写 vs 开启条件受限改写（标准问题 vs 错别字子集）
-- 拒答可靠性：不可回答问题的零命中率
+- 分块消融：legacy vs recursive vs parent_child 三套完整知识库分别跑全量标准题，
+  同时汇报结构指标（跨章节拼接率、句中断裂率、长文档纯净章节命中率）与端到端检索/答案质量指标
+- 条件改写消融：关闭改写（独立实测延迟）vs 开启条件受限改写，分别记录
+  `rewrite_llm_called`（调用改写 LLM 次数）与 `rewrite_applied`（采纳改写并二次检索次数）
+- 拒答可靠性：不可回答问题的零命中率与拒答率
 - 延迟：每次检索的 p50 / p95
 
 用法：
@@ -110,6 +112,7 @@ DEFAULT_THRESHOLDS = {
 
 _SECTION_HEADING_RE = re.compile(r"^#{2,6}\s+.+", re.MULTILINE)
 _CLEAN_END_RE = re.compile(r"(?:[。！？；.!?][”’）】》\"'\)\]]*|```|~~~)$")
+_WHITESPACE_RE = re.compile(r"\s+")
 
 
 def load_corpus() -> list[tuple[str, str]]:
@@ -149,6 +152,20 @@ def ndcg_at(ranked: list[str], relevant: set[str], k: int) -> float:
     return dcg / ideal if ideal else 0.0
 
 
+def fact_coverage(text_body: str, expected_facts: list[str]) -> float:
+    """计算文本对预期事实要点的覆盖率（忽略空白差异与大小写）。"""
+    if not expected_facts:
+        return 1.0
+    if not text_body:
+        return 0.0
+    normalized = _WHITESPACE_RE.sub("", text_body).lower()
+    hits = sum(
+        1 for fact in expected_facts
+        if _WHITESPACE_RE.sub("", fact).lower() in normalized
+    )
+    return hits / len(expected_facts)
+
+
 def dedup(ids: list[int]) -> list[int]:
     seen: list[int] = []
     for item in ids:
@@ -172,11 +189,15 @@ class QueryResult:
     hybrid_latency_ms: float
     no_rewrite_latency_ms: float
     keyword_latency_ms: float
+    rewrite_llm_called: bool = False
+    rewrite_applied: bool = False
     rewrite_triggered: bool = False
     rewritten_query: str | None = None
     top1_section_hit: bool | None = None
     cited: bool | None = None
     refused: bool | None = None
+    context_fact_recall: float | None = None
+    answer_fact_recall: float | None = None
 
 
 @dataclass
@@ -195,12 +216,22 @@ class Metrics:
 @dataclass
 class ChunkingStats:
     name: str
+    strategy: str
     total_chunks: int
     long_doc_chunks: int
     max_chunk_len: int
     cross_section_rate: float
     mid_sentence_cut_rate: float
-    long_doc_top1_section_hit: float
+    long_doc_top1_section_hit: float = 0.0
+    recall_1: float = 0.0
+    recall_3: float = 0.0
+    recall_5: float = 0.0
+    mrr_5: float = 0.0
+    ndcg_5: float = 0.0
+    context_fact_recall: float = 0.0
+    answer_fact_recall: float | None = None
+    citation_rate: float = 0.0
+    refusal_rate: float = 0.0
 
 
 def analyze_chunking_quality(
@@ -254,12 +285,12 @@ def analyze_chunking_quality(
 
     return ChunkingStats(
         name=chunker_name,
+        strategy=strategy,
         total_chunks=total_chunks,
         long_doc_chunks=long_doc_chunks,
         max_chunk_len=max_len,
         cross_section_rate=(multi_section_chunks / total_chunks) if total_chunks else 0.0,
         mid_sentence_cut_rate=(mid_sentence_cuts / non_final_chunks) if non_final_chunks else 0.0,
-        long_doc_top1_section_hit=0.0,
     )
 
 
@@ -345,16 +376,57 @@ def _section_matched(hit: RetrievedChunk | None, expected_section: str | None) -
 
 
 def _build_simulated_rewriter(queries: list[dict]) -> QueryRewriter:
-    mapping = {
-        q["question"]: q["clean_question"]
-        for q in queries
-        if q.get("clean_question") and q["clean_question"] != q["question"]
-    }
+    """构造离线受控改写器：同时映射错别字原问与错别字 terms 到对应的 clean_question。"""
+    mapping: dict[str, str] = {}
+    for q in queries:
+        clean = q.get("clean_question")
+        if clean and clean != q["question"]:
+            mapping[q["question"]] = clean
+            terms_str = " ".join(q.get("terms") or []).strip()
+            if terms_str:
+                mapping[terms_str] = clean
 
     async def _stub(query: str) -> str | None:
         return mapping.get(query)
 
     return _stub
+
+
+async def _evaluate_answer_quality(
+    effective: str,
+    hits: list[RetrievedChunk],
+    query: dict,
+    real_llm: bool,
+) -> tuple[bool | None, bool | None, float | None, float | None]:
+    """评估单题的引用、拒答、上下文事实覆盖与（真实 LLM 下的）答案事实覆盖。"""
+    expected_facts = query.get("expected_facts") or []
+    cited: bool | None = None
+    refused: bool | None = None
+    ctx_fact: float | None = None
+    ans_fact: float | None = None
+
+    if query["answerable"]:
+        ctx_text = "\n".join(item.context_content for item in hits)
+        ctx_fact = fact_coverage(ctx_text, expected_facts) if expected_facts else None
+        if hits:
+            messages = rag_service.build_messages(effective, hits, None)
+            answer = await llm_service.chat(messages)
+            cited = "[1]" in answer
+            if real_llm and expected_facts:
+                ans_fact = fact_coverage(answer, expected_facts)
+        else:
+            cited = False
+            if real_llm and expected_facts:
+                ans_fact = 0.0
+    else:
+        if not hits:
+            refused = True
+        else:
+            messages = rag_service.build_messages(effective, hits, None)
+            answer = await llm_service.chat(messages)
+            refused = "没有相关信息" in answer
+
+    return cited, refused, ctx_fact, ans_fact
 
 
 async def run_query(
@@ -364,11 +436,19 @@ async def run_query(
     query: dict,
     top_k: int,
     real_mode: bool,
+    real_llm: bool,
     rewriter: QueryRewriter | None = None,
+    simulated_rewriter: bool = False,
 ) -> QueryResult:
     category = query.get("category", "baseline")
-    # 错别字子集始终使用原问题以测试纠错能力；其余在离线模式用 terms 测管道
-    effective = query["question"] if (real_mode or category == "typo") else " ".join(query["terms"])
+    if real_mode:
+        effective = query["question"]
+    elif category == "typo":
+        # 离线模拟改写模式下使用错别字 terms，避免通用词（如"公司"/"流程"）误命中关键词通道；
+        # 常规离线模式沿用原问以稳定复现管道行为。
+        effective = " ".join(query["terms"]) if simulated_rewriter else query["question"]
+    else:
+        effective = " ".join(query["terms"])
 
     started = time.perf_counter()
     hybrid_res = await rag_service.search_knowledge_base_with_meta(
@@ -377,16 +457,13 @@ async def run_query(
     hybrid_latency = (time.perf_counter() - started) * 1000
     hybrid_hits = hybrid_res.chunks
 
-    if hybrid_res.rewrite_triggered:
-        started = time.perf_counter()
-        no_rewrite_res = await rag_service.search_knowledge_base_with_meta(
-            db, kb_id, effective, top_k=top_k, allow_rewrite=False
-        )
-        no_rewrite_latency = (time.perf_counter() - started) * 1000
-        no_rewrite_hits = no_rewrite_res.chunks
-    else:
-        no_rewrite_latency = hybrid_latency
-        no_rewrite_hits = hybrid_hits
+    # 始终真正关闭改写单独跑一遍，避免把开启组的延迟（含未采纳改写 LLM 耗时）照抄进关闭组。
+    started = time.perf_counter()
+    no_rewrite_res = await rag_service.search_knowledge_base_with_meta(
+        db, kb_id, effective, top_k=top_k, allow_rewrite=False
+    )
+    no_rewrite_latency = (time.perf_counter() - started) * 1000
+    no_rewrite_hits = no_rewrite_res.chunks
 
     started = time.perf_counter()
     keyword_hits = await _keyword_search(db, kb_id, effective, top_k * 2)
@@ -407,22 +484,9 @@ async def run_query(
     expected_section = query.get("expected_section")
     top1_section_hit = _section_matched(hybrid_hits[0] if hybrid_hits else None, expected_section)
 
-    cited: bool | None = None
-    refused: bool | None = None
-    if query["answerable"]:
-        if hybrid_hits:
-            messages = rag_service.build_messages(effective, hybrid_hits, None)
-            answer = await llm_service.chat(messages)
-            cited = "[1]" in answer
-        else:
-            cited = False
-    else:
-        if not hybrid_hits:
-            refused = True
-        else:
-            messages = rag_service.build_messages(effective, hybrid_hits, None)
-            answer = await llm_service.chat(messages)
-            refused = "没有相关信息" in answer
+    cited, refused, ctx_fact, ans_fact = await _evaluate_answer_quality(
+        effective, hybrid_hits, query, real_llm=real_llm
+    )
 
     return QueryResult(
         query_id=query["id"],
@@ -438,36 +502,148 @@ async def run_query(
         hybrid_latency_ms=hybrid_latency,
         no_rewrite_latency_ms=no_rewrite_latency,
         keyword_latency_ms=keyword_latency,
-        rewrite_triggered=hybrid_res.rewrite_triggered,
+        rewrite_llm_called=hybrid_res.rewrite_llm_called,
+        rewrite_applied=hybrid_res.rewrite_applied,
+        rewrite_triggered=hybrid_res.rewrite_applied,
         rewritten_query=hybrid_res.rewritten_query,
         top1_section_hit=top1_section_hit,
         cited=cited,
         refused=refused,
+        context_fact_recall=ctx_fact,
+        answer_fact_recall=ans_fact,
     )
 
 
-async def measure_long_doc_section_hit(
+async def evaluate_chunking_strategy(
     db,
     kb_id: int,
+    doc_id_to_filename: dict[int, str],
+    stats: ChunkingStats,
     queries: list[dict],
     top_k: int,
     real_mode: bool,
-) -> float:
-    long_queries = [q for q in queries if q.get("category") == "long_doc" and q.get("expected_section")]
-    if not long_queries:
-        return 0.0
-    hits = 0
-    for q in long_queries:
-        effective = q["question"] if real_mode else " ".join(q["terms"])
-        res = await rag_service.search_knowledge_base_with_meta(
-            db, kb_id, effective, top_k=top_k, allow_rewrite=False
-        )
-        # 章节纯净命中：Top-1 块（父子块模式看回溯后的父块）包含目标章节，且未混入其他无关二级章节
-        top1 = res.chunks[0] if res.chunks else None
-        if _section_matched(top1, q["expected_section"]) and top1 is not None:
-            if len(_SECTION_HEADING_RE.findall(top1.context_content)) <= 1:
-                hits += 1
-    return hits / len(long_queries)
+    real_llm: bool,
+    settings,
+) -> ChunkingStats:
+    """在完整 13 篇语料知识库上对指定分块策略跑全量标准题，统一测 Recall@k、MRR@5、章节纯净命中与答案质量。"""
+    standard_queries = [q for q in queries if q.get("category", "baseline") != "typo"]
+    old_strategy = settings.chunk_strategy
+    settings.chunk_strategy = stats.strategy
+
+    r1_list: list[float] = []
+    r3_list: list[float] = []
+    r5_list: list[float] = []
+    mrr_list: list[float] = []
+    ndcg_list: list[float] = []
+    ctx_fact_list: list[float] = []
+    ans_fact_list: list[float] = []
+    cited_list: list[float] = []
+    refused_list: list[float] = []
+    long_doc_hits = 0
+    long_doc_total = 0
+
+    try:
+        for q in standard_queries:
+            effective = q["question"] if real_mode else " ".join(q["terms"])
+            res = await rag_service.search_knowledge_base_with_meta(
+                db, kb_id, effective, top_k=top_k, allow_rewrite=False
+            )
+            hits = res.chunks
+            ranked_docs = [
+                doc_id_to_filename[doc_id]
+                for doc_id in dedup([h.chunk.document_id for h in hits])
+            ]
+
+            if q["answerable"]:
+                rel = set(q["relevant"])
+                r1_list.append(recall_at(ranked_docs, rel, 1))
+                r3_list.append(recall_at(ranked_docs, rel, 3))
+                r5_list.append(recall_at(ranked_docs, rel, 5))
+                mrr_list.append(reciprocal_rank(ranked_docs[:5], rel))
+                ndcg_list.append(ndcg_at(ranked_docs, rel, 5))
+
+            if q.get("category") == "long_doc" and q.get("expected_section"):
+                long_doc_total += 1
+                top1 = hits[0] if hits else None
+                if _section_matched(top1, q["expected_section"]) and top1 is not None:
+                    if len(_SECTION_HEADING_RE.findall(top1.context_content)) <= 1:
+                        long_doc_hits += 1
+
+            cited, refused, ctx_fact, ans_fact = await _evaluate_answer_quality(
+                effective, hits, q, real_llm=real_llm
+            )
+            if cited is not None:
+                cited_list.append(1.0 if cited else 0.0)
+            if refused is not None:
+                refused_list.append(1.0 if refused else 0.0)
+            if ctx_fact is not None:
+                ctx_fact_list.append(ctx_fact)
+            if ans_fact is not None:
+                ans_fact_list.append(ans_fact)
+    finally:
+        settings.chunk_strategy = old_strategy
+
+    stats.recall_1 = statistics.mean(r1_list) if r1_list else 0.0
+    stats.recall_3 = statistics.mean(r3_list) if r3_list else 0.0
+    stats.recall_5 = statistics.mean(r5_list) if r5_list else 0.0
+    stats.mrr_5 = statistics.mean(mrr_list) if mrr_list else 0.0
+    stats.ndcg_5 = statistics.mean(ndcg_list) if ndcg_list else 0.0
+    stats.long_doc_top1_section_hit = (long_doc_hits / long_doc_total) if long_doc_total else 0.0
+    stats.context_fact_recall = statistics.mean(ctx_fact_list) if ctx_fact_list else 0.0
+    stats.answer_fact_recall = statistics.mean(ans_fact_list) if ans_fact_list else None
+    stats.citation_rate = statistics.mean(cited_list) if cited_list else 0.0
+    stats.refusal_rate = statistics.mean(refused_list) if refused_list else 0.0
+    return stats
+
+
+async def evaluate_rerank_ablation(
+    db,
+    kb_id: int,
+    doc_id_to_filename: dict[int, str],
+    queries: list[dict],
+    top_k: int,
+    real_mode: bool,
+    settings,
+) -> list[Metrics]:
+    """对比 rrf 与 llm 精排在全部标准可回答题上的排序质量与延迟开销。"""
+    answerable_std = [q for q in queries if q.get("category", "baseline") != "typo" and q["answerable"]]
+    old_mode = settings.rerank_mode
+    rows: list[Metrics] = []
+    try:
+        for mode_name, label in (("rrf", "RRF 融合直出（rrf）"), ("llm", "LLM 批量打分精排（llm）")):
+            settings.rerank_mode = mode_name
+            docs_list: list[list[str]] = []
+            rel_sets: list[set[str]] = []
+            latencies: list[float] = []
+            for q in answerable_std:
+                effective = q["question"] if real_mode else " ".join(q["terms"])
+                started = time.perf_counter()
+                res = await rag_service.search_knowledge_base_with_meta(
+                    db, kb_id, effective, top_k=top_k, allow_rewrite=False
+                )
+                latencies.append((time.perf_counter() - started) * 1000)
+                ranked_docs = [
+                    doc_id_to_filename[doc_id]
+                    for doc_id in dedup([h.chunk.document_id for h in res.chunks])
+                ]
+                docs_list.append(ranked_docs)
+                rel_sets.append(set(q["relevant"]))
+            ordered = sorted(latencies)
+            rows.append(
+                Metrics(
+                    name=label,
+                    recall_1=statistics.mean([recall_at(d, r, 1) for d, r in zip(docs_list, rel_sets, strict=True)]),
+                    recall_3=statistics.mean([recall_at(d, r, 3) for d, r in zip(docs_list, rel_sets, strict=True)]),
+                    recall_5=statistics.mean([recall_at(d, r, 5) for d, r in zip(docs_list, rel_sets, strict=True)]),
+                    mrr_5=statistics.mean([reciprocal_rank(d[:5], r) for d, r in zip(docs_list, rel_sets, strict=True)]),
+                    ndcg_5=statistics.mean([ndcg_at(d, r, 5) for d, r in zip(docs_list, rel_sets, strict=True)]),
+                    p50_ms=statistics.median(ordered) if ordered else 0.0,
+                    p95_ms=ordered[max(0, math.ceil(0.95 * len(ordered)) - 1)] if ordered else 0.0,
+                )
+            )
+    finally:
+        settings.rerank_mode = old_mode
+    return rows
 
 
 def summarize(name: str, results: list[QueryResult], top_k: int, channel: str) -> Metrics:
@@ -497,6 +673,14 @@ def summarize(name: str, results: list[QueryResult], top_k: int, channel: str) -
     )
 
 
+def _all_latencies(items: list[QueryResult], attr: str) -> tuple[float, float]:
+    vals = [getattr(item, attr) for item in items]
+    if not vals:
+        return 0.0, 0.0
+    ordered = sorted(vals)
+    return statistics.median(ordered), ordered[max(0, math.ceil(0.95 * len(ordered)) - 1)]
+
+
 def _zero_hit_rate(items: list[QueryResult], attr: str) -> float:
     unanswerable = [item for item in items if not item.answerable]
     if not unanswerable:
@@ -512,16 +696,23 @@ def render_markdown(
     settings,
     corpus_size: int,
     simulated_rewriter: bool,
+    rerank_ablation: list[Metrics] | None = None,
 ) -> str:
     standard = [item for item in results if item.category != "typo"]
     typo_items = [item for item in results if item.category == "typo"]
 
-    hybrid_std = summarize("混合检索（向量 + 关键词 + RRF + 精排）", standard, top_k, "hybrid")
+    hybrid_std = summarize("混合检索（单条 CTE：向量 + 关键词 + RRF + 精排）", standard, top_k, "hybrid")
     keyword_std = summarize("仅关键词通道", standard, top_k, "keyword")
     no_rw_std = summarize("标准问题（关闭改写）", standard, top_k, "no_rewrite")
     rw_std = summarize("标准问题（开启条件改写）", standard, top_k, "hybrid")
     no_rw_typo = summarize("错别字子集（关闭改写）", typo_items, top_k, "no_rewrite")
     rw_typo = summarize("错别字子集（开启条件改写）", typo_items, top_k, "hybrid")
+
+    # 改写消融的延迟应覆盖全部问题（含不可回答题，因为不可回答题首轮空召回也会调用改写 LLM）
+    std_off_p50, std_off_p95 = _all_latencies(standard, "no_rewrite_latency_ms")
+    std_on_p50, std_on_p95 = _all_latencies(standard, "hybrid_latency_ms")
+    typo_off_p50, typo_off_p95 = _all_latencies(typo_items, "no_rewrite_latency_ms")
+    typo_on_p50, typo_on_p95 = _all_latencies(typo_items, "hybrid_latency_ms")
 
     answerable_std = [item for item in standard if item.answerable]
     unanswerable_std = [item for item in standard if not item.answerable]
@@ -535,12 +726,18 @@ def render_markdown(
         else 0.0
     )
 
-    std_rw_triggers = sum(1 for item in standard if item.rewrite_triggered)
-    typo_rw_triggers = sum(1 for item in typo_items if item.rewrite_triggered)
+    std_rw_called = sum(1 for item in standard if item.rewrite_llm_called)
+    std_rw_applied = sum(1 for item in standard if item.rewrite_applied)
+    typo_rw_called = sum(1 for item in typo_items if item.rewrite_llm_called)
+    typo_rw_applied = sum(1 for item in typo_items if item.rewrite_applied)
+
     mode = "真实模型" if real_mode else "离线（fake embedding / fake llm）"
-    rw_note = "真实 LLM 改写" if settings.llm_mode != "fake" else (
-        "离线模拟改写（--simulate-rewriter）" if simulated_rewriter else "离线未启用真实 LLM"
-    )
+    if settings.llm_mode != "fake":
+        rw_note = "真实 LLM 改写"
+    elif simulated_rewriter:
+        rw_note = "离线模拟改写（--simulate-rewriter：关键词零命中时首轮置空以触发改写链路）"
+    else:
+        rw_note = "离线未启用真实 LLM"
 
     lines = [
         "# RAG Agent 检索质量评测报告",
@@ -551,8 +748,8 @@ def render_markdown(
         f"- 语料：{corpus_size} 篇文档 / 查询：{len(results)} 条"
         f"（标准 {len(standard)} 条 [可回答 {len(answerable_std)} / 不可回答 {len(unanswerable_std)}]，"
         f"错别字子集 {len(typo_items)} 条）",
-        f"- top_k：{top_k}，chunk_size：{settings.chunk_size}，chunk_overlap：{settings.chunk_overlap}，"
-        f"parent/child：{settings.parent_chunk_size}/{settings.child_chunk_size}",
+        f"- 检索参数：top_k={top_k}，chunk_size={settings.chunk_size}，chunk_overlap={settings.chunk_overlap}，"
+        f"parent/child={settings.parent_chunk_size}/{settings.child_chunk_size}，iterative_scan={settings.pgvector_iterative_scan}",
         "",
         f"## 检索质量（文档级，{len(answerable_std)} 条标准可回答问题）",
         "",
@@ -567,9 +764,28 @@ def render_markdown(
 
     lines += [
         "",
-        "## 分块策略消融（旧版段落硬切 vs 结构化递归分块 vs 父子块 Small-to-Big）",
+        "## 分块策略全量对比（legacy vs recursive vs parent_child）",
         "",
-        "| 策略 | 总块数 | 长文档块数 | 最大块长 | 跨章节拼接率 | 句中断裂率 | 长文档 Top-1 纯净章节命中率 |",
+        f"三套独立知识库均摄入全部 {corpus_size} 篇文档，在关闭改写（`allow_rewrite=False`）条件下跑全部 {len(standard)} 条标准题（{len(answerable_std)} 条可回答 + {len(unanswerable_std)} 条不可回答）。",
+        "",
+        "### 1. 检索质量与端到端答案质量（全量标准题）",
+        "",
+        "| 策略 | Recall@1 | Recall@3 | Recall@5 | MRR@5 | nDCG@5 | 上下文事实覆盖率 | 答案事实覆盖率 | 引用覆盖率 | 不可回答拒答率 |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+    ]
+    for stat in chunking_ablation:
+        ans_col = f"{stat.answer_fact_recall:.3f}" if stat.answer_fact_recall is not None else "—（fake LLM）"
+        lines.append(
+            f"| {stat.name} | {stat.recall_1:.3f} | {stat.recall_3:.3f} | {stat.recall_5:.3f} | "
+            f"{stat.mrr_5:.3f} | {stat.ndcg_5:.3f} | {stat.context_fact_recall:.3f} | "
+            f"{ans_col} | {stat.citation_rate:.3f} | {stat.refusal_rate:.3f} |"
+        )
+
+    lines += [
+        "",
+        "### 2. 分块结构指标（注：跨章节拼接率与纯净章节命中率在设计上天然偏向结构化分块）",
+        "",
+        "| 策略 | 总索引块数 | 长文档块数 | 最大索引块长 | 跨章节拼接率 | 句中断裂率 | 长文档 Top-1 纯净章节命中率 |",
         "| --- | --- | --- | --- | --- | --- | --- |",
     ]
     for stat in chunking_ablation:
@@ -579,20 +795,37 @@ def render_markdown(
             f"{stat.long_doc_top1_section_hit:.3f} |"
         )
 
+    if rerank_ablation:
+        lines += [
+            "",
+            f"## 精排消融（RRF vs LLM 精排，{len(answerable_std)} 条标准可回答问题）",
+            "",
+            "| 精排模式 | Recall@1 | Recall@3 | Recall@5 | MRR@5 | nDCG@5 | p50 (ms) | p95 (ms) |",
+            "| --- | --- | --- | --- | --- | --- | --- | --- |",
+        ]
+        for rm in rerank_ablation:
+            lines.append(
+                f"| {rm.name} | {rm.recall_1:.3f} | {rm.recall_3:.3f} | {rm.recall_5:.3f} | "
+                f"{rm.mrr_5:.3f} | {rm.ndcg_5:.3f} | {rm.p50_ms:.1f} | {rm.p95_ms:.1f} |"
+            )
+
     lines += [
         "",
-        "## 条件受限改写消融（rewrite=off vs rewrite=on）",
+        "## 条件受限改写消融（rewrite=off 独立实测 vs rewrite=on）",
         "",
-        "| 分组与开关 | Recall@1 | Recall@5 | MRR@5 | 不可回答零命中率 | 触发改写次数 | p50 (ms) | p95 (ms) |",
-        "| --- | --- | --- | --- | --- | --- | --- | --- |",
+        "> 口径说明：`调用改写 LLM`（`rewrite_llm_called`）统计实际向改写器/LLM 发起调用的次数（含不可回答题无错字返回原问）；"
+        "`采纳改写`（`rewrite_applied`）统计改写输出通过护栏且非等价、真正触发二次检索的次数。延迟列统计该分组**全部题目**（含不可回答题）的独立实测耗时。",
+        "",
+        "| 分组与开关 | Recall@1 | Recall@5 | MRR@5 | 不可回答零命中率 | 调用改写 LLM | 采纳改写 | p50 (ms) | p95 (ms) |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
         f"| {no_rw_std.name} | {no_rw_std.recall_1:.3f} | {no_rw_std.recall_5:.3f} | {no_rw_std.mrr_5:.3f} | "
-        f"{_zero_hit_rate(standard, 'no_rewrite_docs'):.3f} | 0 | {no_rw_std.p50_ms:.1f} | {no_rw_std.p95_ms:.1f} |",
+        f"{_zero_hit_rate(standard, 'no_rewrite_docs'):.3f} | 0 | 0 | {std_off_p50:.1f} | {std_off_p95:.1f} |",
         f"| {rw_std.name} | {rw_std.recall_1:.3f} | {rw_std.recall_5:.3f} | {rw_std.mrr_5:.3f} | "
-        f"{hybrid_zero:.3f} | {std_rw_triggers} | {rw_std.p50_ms:.1f} | {rw_std.p95_ms:.1f} |",
+        f"{hybrid_zero:.3f} | {std_rw_called} | {std_rw_applied} | {std_on_p50:.1f} | {std_on_p95:.1f} |",
         f"| {no_rw_typo.name} | {no_rw_typo.recall_1:.3f} | {no_rw_typo.recall_5:.3f} | {no_rw_typo.mrr_5:.3f} | "
-        f"{typo_zero_off:.3f} | 0 | {no_rw_typo.p50_ms:.1f} | {no_rw_typo.p95_ms:.1f} |",
+        f"{typo_zero_off:.3f} | 0 | 0 | {typo_off_p50:.1f} | {typo_off_p95:.1f} |",
         f"| {rw_typo.name} | {rw_typo.recall_1:.3f} | {rw_typo.recall_5:.3f} | {rw_typo.mrr_5:.3f} | "
-        f"{typo_zero_on:.3f} | {typo_rw_triggers} | {rw_typo.p50_ms:.1f} | {rw_typo.p95_ms:.1f} |",
+        f"{typo_zero_on:.3f} | {typo_rw_called} | {typo_rw_applied} | {typo_on_p50:.1f} | {typo_on_p95:.1f} |",
         "",
         "## 拒答可靠性与引用（标准问题）",
         "",
@@ -604,17 +837,22 @@ def render_markdown(
         "",
         "## 逐条明细",
         "",
-        "| ID | 分类 | 查询 | 改写后 | 期望文档 | 混合 Top-1 | 命中@5 | 延迟 (ms) |",
-        "| --- | --- | --- | --- | --- | --- | --- | --- |",
+        "| ID | 分类 | 查询 | 改写状态 | 期望文档 | 混合 Top-1 | 命中@5 | 关闭改写(ms) | 开启改写(ms) |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
     ]
     for item in results:
         expected = "、".join(item.relevant) if item.relevant else "（不可回答）"
         top1 = item.ranked_docs[0] if item.ranked_docs else "—"
         hit = "—" if not item.answerable else ("✅" if set(item.relevant) & set(item.ranked_docs[:5]) else "❌")
-        rewritten = item.rewritten_query if item.rewrite_triggered and item.rewritten_query else "—"
+        if item.rewrite_applied and item.rewritten_query:
+            rw_status = f"已采纳：{item.rewritten_query}"
+        elif item.rewrite_llm_called:
+            rw_status = "已调用未采纳"
+        else:
+            rw_status = "—"
         lines.append(
-            f"| {item.query_id} | {item.category} | {item.question} | {rewritten} | {expected} | "
-            f"{top1} | {hit} | {item.hybrid_latency_ms:.1f} |"
+            f"| {item.query_id} | {item.category} | {item.question} | {rw_status} | {expected} | "
+            f"{top1} | {hit} | {item.no_rewrite_latency_ms:.1f} | {item.hybrid_latency_ms:.1f} |"
         )
 
     lines += [
@@ -624,24 +862,33 @@ def render_markdown(
         f"- 标准问题：混合检索 Recall@5 = {hybrid_std.recall_5:.3f}，MRR@5 = {hybrid_std.mrr_5:.3f}；"
         f"关键词通道 Recall@5 = {keyword_std.recall_5:.3f}。",
     ]
-    if len(chunking_ablation) >= 2:
-        legacy_s, rec_s = chunking_ablation[0], chunking_ablation[1]
-        pc_note = ""
-        if len(chunking_ablation) >= 3:
-            pc_s = chunking_ablation[2]
-            pc_note = (
-                f"；父子块（{settings.child_chunk_size} 索引子块 → {settings.parent_chunk_size} 上下文父块）"
-                f"同样保持 0 跨章节与 0 句中断裂，长文档 Top-1 纯净章节命中率 {pc_s.long_doc_top1_section_hit:.3f}"
+    if len(chunking_ablation) >= 3:
+        leg, rec, pc = chunking_ablation[0], chunking_ablation[1], chunking_ablation[2]
+        ans_summary = ""
+        if leg.answer_fact_recall is not None and rec.answer_fact_recall is not None and pc.answer_fact_recall is not None:
+            ans_summary = (
+                f"，答案事实覆盖率 legacy {leg.answer_fact_recall:.3f} / recursive {rec.answer_fact_recall:.3f} / "
+                f"parent_child {pc.answer_fact_recall:.3f}"
             )
         lines.append(
-            f"- 分块消融：跨章节拼接率 {legacy_s.cross_section_rate:.3f} → {rec_s.cross_section_rate:.3f}，"
-            f"句中断裂率 {legacy_s.mid_sentence_cut_rate:.3f} → {rec_s.mid_sentence_cut_rate:.3f}，"
-            f"长文档 Top-1 纯净章节命中率 {legacy_s.long_doc_top1_section_hit:.3f} → {rec_s.long_doc_top1_section_hit:.3f}{pc_note}。"
+            f"- 分块全量对比（{len(answerable_std)} 题）："
+            f"Recall@1 legacy {leg.recall_1:.3f} / recursive {rec.recall_1:.3f} / parent_child {pc.recall_1:.3f}；"
+            f"MRR@5 {leg.mrr_5:.3f} / {rec.mrr_5:.3f} / {pc.mrr_5:.3f}；"
+            f"上下文事实覆盖率 {leg.context_fact_recall:.3f} / {rec.context_fact_recall:.3f} / {pc.context_fact_recall:.3f}"
+            f"{ans_summary}。"
+        )
+        lines.append(
+            f"- 分块结构指标（结构上新方案天然占优）：跨章节拼接率 {leg.cross_section_rate:.3f} → "
+            f"{rec.cross_section_rate:.3f} / {pc.cross_section_rate:.3f}，句中断裂率 "
+            f"{leg.mid_sentence_cut_rate:.3f} → {rec.mid_sentence_cut_rate:.3f} / {pc.mid_sentence_cut_rate:.3f}，"
+            f"长文档 Top-1 纯净章节命中率 {leg.long_doc_top1_section_hit:.3f} → "
+            f"{rec.long_doc_top1_section_hit:.3f} / {pc.long_doc_top1_section_hit:.3f}。"
         )
     if typo_items:
         lines.append(
-            f"- 条件改写消融：标准问题仅触发 {std_rw_triggers}/{len(standard)} 次改写；"
-            f"错别字子集 Recall@1 {no_rw_typo.recall_1:.3f} → {rw_typo.recall_1:.3f}，"
+            f"- 条件改写消融：标准问题调用改写 LLM {std_rw_called}/{len(standard)} 次（采纳 {std_rw_applied} 次，多为不可回答题首轮空召回触发）；"
+            f"错别字子集调用 {typo_rw_called}/{len(typo_items)} 次（采纳 {typo_rw_applied} 次），"
+            f"Recall@1 {no_rw_typo.recall_1:.3f} → {rw_typo.recall_1:.3f}，"
             f"Recall@5 {no_rw_typo.recall_5:.3f} → {rw_typo.recall_5:.3f}，"
             f"不可回答零命中率 {typo_zero_off:.3f} → {typo_zero_on:.3f}。"
         )
@@ -656,7 +903,10 @@ def render_markdown(
 
 async def main_async(args: argparse.Namespace) -> int:
     settings = get_settings()
+    if args.rerank_mode:
+        settings.rerank_mode = args.rerank_mode
     real_mode = settings.embedding_mode != "fake"
+    real_llm = settings.llm_mode != "fake"
     corpus = load_corpus()
     queries = load_queries()
 
@@ -696,29 +946,61 @@ async def main_async(args: argparse.Namespace) -> int:
     pc_user: User | None = None
 
     rewriter = _build_simulated_rewriter(queries) if args.simulate_rewriter else None
-    try:
-        kb_id, filename_to_doc, user = await seed_corpus(corpus, strategy="recursive")
-        doc_id_to_filename = {doc_id: name for name, doc_id in filename_to_doc.items()}
+    orig_retrieve_once = rag_service._retrieve_once
 
-        long_doc_corpus = [item for item in corpus if item[0] == "engineering-handbook.md"]
-        legacy_kb_id, _, legacy_user = await seed_corpus(long_doc_corpus, strategy="legacy")
-        pc_kb_id, _, pc_user = await seed_corpus(long_doc_corpus, strategy="parent_child")
+    if args.simulate_rewriter and not real_mode:
+        # 离线模式下假向量没有语义，不会因错别字被余弦阈值过滤；
+        # 当关键词通道零命中时视作首轮未命中返回空，真实走通改写触发 -> 二次检索 -> 合并链路。
+        async def _sim_retrieve_once(db, target_kb_id: int, q: str, top_k: int):
+            fused, kw_count = await orig_retrieve_once(db, target_kb_id, q, top_k)
+            if kw_count == 0:
+                return [], 0
+            return fused, kw_count
+
+        rag_service._retrieve_once = _sim_retrieve_once
+
+    rerank_ablation: list[Metrics] = []
+    try:
+        # 三套策略均完整摄入全部语料，用于全量题目检索与答案质量对比
+        kb_id, rec_map, user = await seed_corpus(corpus, strategy="recursive")
+        rec_id_to_name = {doc_id: name for name, doc_id in rec_map.items()}
+
+        legacy_kb_id, leg_map, legacy_user = await seed_corpus(corpus, strategy="legacy")
+        leg_id_to_name = {doc_id: name for name, doc_id in leg_map.items()}
+
+        pc_kb_id, pc_map, pc_user = await seed_corpus(corpus, strategy="parent_child")
+        pc_id_to_name = {doc_id: name for name, doc_id in pc_map.items()}
 
         async with AsyncSessionLocal() as db:
             results = [
-                await run_query(db, kb_id, doc_id_to_filename, query, args.top_k, real_mode, rewriter=rewriter)
+                await run_query(
+                    db,
+                    kb_id,
+                    rec_id_to_name,
+                    query,
+                    args.top_k,
+                    real_mode,
+                    real_llm,
+                    rewriter=rewriter,
+                    simulated_rewriter=args.simulate_rewriter,
+                )
                 for query in queries
             ]
-            recursive_stats.long_doc_top1_section_hit = await measure_long_doc_section_hit(
-                db, kb_id, queries, args.top_k, real_mode
+            await evaluate_chunking_strategy(
+                db, legacy_kb_id, leg_id_to_name, legacy_stats, queries, args.top_k, real_mode, real_llm, settings
             )
-            legacy_stats.long_doc_top1_section_hit = await measure_long_doc_section_hit(
-                db, legacy_kb_id, queries, args.top_k, real_mode
+            await evaluate_chunking_strategy(
+                db, kb_id, rec_id_to_name, recursive_stats, queries, args.top_k, real_mode, real_llm, settings
             )
-            parent_child_stats.long_doc_top1_section_hit = await measure_long_doc_section_hit(
-                db, pc_kb_id, queries, args.top_k, real_mode
+            await evaluate_chunking_strategy(
+                db, pc_kb_id, pc_id_to_name, parent_child_stats, queries, args.top_k, real_mode, real_llm, settings
             )
+            if real_llm:
+                rerank_ablation = await evaluate_rerank_ablation(
+                    db, kb_id, rec_id_to_name, queries, args.top_k, real_mode, settings
+                )
     finally:
+        rag_service._retrieve_once = orig_retrieve_once
         if not args.keep:
             if kb_id is not None and user is not None:
                 await cleanup(kb_id, user)
@@ -736,6 +1018,7 @@ async def main_async(args: argparse.Namespace) -> int:
         settings,
         len(corpus),
         args.simulate_rewriter,
+        rerank_ablation=rerank_ablation or None,
     )
     print(report)
     if args.report:
@@ -793,9 +1076,15 @@ def main() -> int:
     parser.add_argument("--check", action="store_true", help="低于阈值时返回退出码 1（CI 用）")
     parser.add_argument("--keep", action="store_true", help="保留评测写入的临时知识库")
     parser.add_argument(
+        "--rerank-mode",
+        choices=["rrf", "llm", "cross_encoder"],
+        default=None,
+        help="覆盖 RERANK_MODE（如在真实评测中对比 rrf / llm / cross_encoder）",
+    )
+    parser.add_argument(
         "--simulate-rewriter",
         action="store_true",
-        help="离线模式下使用查询集 clean_question 作为受控改写器，验证改写链路收益",
+        help="离线模式下当关键词零命中时视首轮为空并用 clean_question 模拟改写器，验证改写触发与二次检索链路",
     )
     args = parser.parse_args()
     return asyncio.run(main_async(args))

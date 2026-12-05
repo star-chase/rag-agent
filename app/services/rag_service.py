@@ -44,7 +44,9 @@ class SearchResult:
     """带改写元数据的检索结果（供评测与观测使用）。"""
 
     chunks: list[RetrievedChunk]
-    rewrite_triggered: bool = False
+    rewrite_llm_called: bool = False
+    rewrite_applied: bool = False
+    rewrite_triggered: bool = False  # 向后兼容别名，语义等同 rewrite_applied
     rewritten_query: str | None = None
 
 
@@ -415,14 +417,17 @@ async def search_knowledge_base_with_meta(
         return SearchResult(chunks=[])
 
     fused_primary, kw_count = await _retrieve_once(db, kb_id, query, top_k)
-    rewrite_triggered = False
+    rewrite_llm_called = False
+    rewrite_applied = False
     rewritten_query: str | None = None
     candidates = fused_primary
 
     if allow_rewrite and settings.query_rewrite_enabled and _should_trigger_rewrite(fused_primary, kw_count):
+        if rewriter is not None or settings.llm_mode != "fake":
+            rewrite_llm_called = True
         rewritten = await query_rewrite_service.rewrite_query(query, rewriter=rewriter)
         if rewritten:
-            rewrite_triggered = True
+            rewrite_applied = True
             rewritten_query = rewritten
             fused_secondary, _ = await _retrieve_once(db, kb_id, rewritten, top_k)
             merge_limit = top_k * 3 if settings.chunk_strategy == "parent_child" else top_k * 2
@@ -431,7 +436,9 @@ async def search_knowledge_base_with_meta(
     if not candidates:
         return SearchResult(
             chunks=[],
-            rewrite_triggered=rewrite_triggered,
+            rewrite_llm_called=rewrite_llm_called,
+            rewrite_applied=rewrite_applied,
+            rewrite_triggered=rewrite_applied,
             rewritten_query=rewritten_query,
         )
 
@@ -441,7 +448,9 @@ async def search_knowledge_base_with_meta(
     reranked = await rerank_service.rerank(rerank_query, candidates, top_k)
     return SearchResult(
         chunks=[item.chunk for item in reranked],
-        rewrite_triggered=rewrite_triggered,
+        rewrite_llm_called=rewrite_llm_called,
+        rewrite_applied=rewrite_applied,
+        rewrite_triggered=rewrite_applied,
         rewritten_query=rewritten_query,
     )
 

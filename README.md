@@ -266,13 +266,15 @@ conversations            │            ├── (1:N) parent_chunks (document_
   3. 若同一父块下命中多个兄弟子块，按 `parent_id` **合并去重为 1 条父块上下文**，保留最高 RRF 分、最高余弦相似度、记录 `matched_child_count`，并保留最强命中的子块用于引用展示；
   4. Rerank（LLM / Cross-Encoder）与 LLM Prompt（`build_messages`）读取完整父块（`context_content`），而返回给前端的 `sources[].snippet` 保留精准命中的**子块摘录**（附带 `parent_id` 与 `matched_child_count`）。
 - **混存兼容**：同一知识库内旧 `recursive` 块（`parent_id IS NULL`）与新 `parent_child` 块可平滑共存；全库无 `parent_id` 时零额外 SQL 查询。
-- **三策略分块消融实测**（`evals/report.md`，13 篇文档 / 34 条查询，含多章节长文档 `engineering-handbook.md`）：
+- **三策略分块全量对比**（`evals/report-real.md`，2026-12-05 豆包 1024 维 + `deepseek-flash` 真实实测，三套完整知识库均摄入全部 13 篇文档并跑全部 28 条标准题）：
 
-| 策略 | 总索引块数 | 长文档块数 | 最大索引块长 | 跨章节拼接率 | 句中断裂率 | 长文档 Top-1 纯净章节命中率 |
-|---|---:|---:|---:|---:|---:|---:|
-| 旧版段落硬切（`legacy`） | 16 | 4 | 798 | 0.125 | 1.000 | 0.000 |
-| 结构化递归分块（`recursive`） | 17 | 5 | 666 | **0.000** | **0.000** | **1.000** |
-| 父子块检索（`parent_child`，300→1200） | 22 | 10 | 296 | **0.000** | **0.000** | **1.000** |
+| 策略 | 总索引块数 | 长文档块数 | 最大索引块长 | 跨章节拼接率* | 句中断裂率 | 长文档 Top-1 纯净章节命中率* | 全题 Recall@1 / MRR@5 | 端到端答案事实覆盖率 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 旧版段落硬切（`legacy`） | 16 | 4 | 798 | 0.125 | 1.000 | 0.000 | 1.000 / 1.000 | 0.917 |
+| 结构化递归分块（`recursive`） | 17 | 5 | 666 | **0.000** | **0.000** | **1.000** | 1.000 / 1.000 | **0.932** |
+| 父子块检索（`parent_child`，300→1200） | 22 | 10 | 296 | **0.000** | **0.000** | **1.000** | 1.000 / 1.000 | **0.932** |
+
+> *口径说明：**跨章节拼接率**与**长文档 Top-1 纯净章节命中率**属于结构性指标，`recursive` 与 `parent_child` 因按 Markdown 标题硬切在结构上天然占优，不能单独作为检索优劣的全部依据，因此表中同步给出三套完整知识库在全量题目上的 **Recall@1 / MRR@5** 与**端到端答案事实覆盖率**。在当前 13 篇相对短小的制度语料上，三者文档级召回均已饱和（1.000），结构化分块与父子块的收益主要体现在消除跨章混杂与略高的答案事实完整度（0.917 → 0.932）。
 
 > 为什么没直接上 Semantic Chunking？每句计算 Embedding 会显著拉高入库成本与延迟，且对制度条文列表/代码块边界不稳定；结构化递归 + 可选父子块在可控成本下已实现 0 跨章节与 0 句中断裂。
 
@@ -398,31 +400,35 @@ MCP_USER_EMAIL=you@example.com MCP_DEFAULT_KB_ID=1 python -m app.mcp.server
 
 - 语料 13 篇（12 篇企业制度短文档 + 1 篇多章节长文档 `engineering-handbook.md`）/ 查询 34 条（28 条标准 [22 可回答 + 6 不可回答] + 6 条错别字子集），跑在真实 PostgreSQL + pgvector 上；
 - 指标：Recall@1/@3/@5、MRR@5、nDCG@5（文档级）、不可回答问题的零命中率、引用格式覆盖率、p50/p95 延迟；
-- 三组消融：通道消融（仅关键词 vs 混合检索）、**分块消融（`legacy` 硬切 vs `recursive` 递归 vs `parent_child` 父子块）**、条件改写消融（`rewrite=off` vs `rewrite=on`）。
+- 四组消融：通道消融（仅关键词 vs 单条 CTE 混合检索）、**三策略全量分块对比（`legacy` vs `recursive` vs `parent_child`，同时比 Recall@k、MRR@5、端到端答案事实覆盖率与结构指标）**、**精排消融（`rrf` vs `llm`）**、条件改写消融（`rewrite=off` 独立测延迟 vs `rewrite=on`，分记 `rewrite_llm_called` 与 `rewrite_applied`）。
 
 ```bash
 docker compose up -d postgres
 TEST_DB_PORT=5432 TEST_DB_PASSWORD=rag PYTHONPATH=.deps python3 -m evals.run_evals --check --report evals/report.md
+# 离线验证改写触发与二次检索链路（关键词零命中时首轮置空并调用 clean_question 模拟改写器）：
+TEST_DB_PORT=5432 TEST_DB_PASSWORD=rag PYTHONPATH=.deps python3 -m evals.run_evals --simulate-rewriter --check
 ```
 
-CI 默认 `EMBEDDING_MODE=fake`：向量没有语义，用查询自带的 `terms` 检索，指标只反映**管道行为**，用于回归卡口（关键词通道阈值：`recall@5 ≥ 0.95`、`recall@1 ≥ 0.85`、`MRR@5 ≥ 0.9`、不可回答零命中率 `≥ 0.9`）。下面是 2026-12-03 的离线实测结果（pg_jieba + fake embedding，完整报告见 [`evals/report.md`](evals/report.md)）：
+CI 默认 `EMBEDDING_MODE=fake`：向量没有语义，用查询自带的 `terms` 检索，指标只反映**管道行为**，用于回归卡口（关键词通道阈值：`recall@5 ≥ 0.95`、`recall@1 ≥ 0.85`、`MRR@5 ≥ 0.9`、不可回答零命中率 `≥ 0.9`）。下面是 2026-12-05 的离线实测结果（pg_jieba + fake embedding，完整报告见 [`evals/report.md`](evals/report.md)）：
 
 | 通道 | Recall@1 | Recall@3 | Recall@5 | MRR@5 | nDCG@5 | p50 (ms) | p95 (ms) |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| 仅关键词通道 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 8.9 | 12.0 |
-| 混合检索 | 0.727 | 0.909 | 1.000 | 0.839 | 0.879 | 14.1 | 22.2 |
+| 仅关键词通道 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 7.7 | 10.8 |
+| 混合检索（单条 CTE） | 0.727 | 0.909 | 1.000 | 0.839 | 0.879 | 12.2 | 14.0 |
 
 关键词通道对 6 条不可回答问题的零命中率是 1.000，可回答问题的引用格式覆盖率是 1.000。
-混合通道零命中率是 0.000：fake 模式会关掉 `RETRIEVAL_MIN_SIMILARITY`，拒答靠提示词。p95 被第一条查询的冷启动拉高。
+混合通道零命中率是 0.000：fake 模式会关掉 `RETRIEVAL_MIN_SIMILARITY`，拒答靠提示词。
 
-真实语义质量要看 `EMBEDDING_MODE=real` 的复跑。2026-11-04 用豆包 embedding（1024 维）跑同一套 12 篇 / 24 条，报告见 [`evals/report-real.md`](evals/report-real.md)：
+真实语义质量要看 `EMBEDDING_MODE=real LLM_MODE=real` 的复跑。2026-12-05 用豆包 embedding（1024 维）+ `deepseek-flash` 跑完 13 篇 / 34 条查询（覆盖单条 CTE + `hnsw.iterative_scan` + 三策略分块 + 精排消融 + 改写双口径，完整报告见 [`evals/report-real.md`](evals/report-real.md)）：
 
-| 通道 | Recall@1 | Recall@3 | Recall@5 | MRR@5 | nDCG@5 | p50 (ms) | p95 (ms) |
+| 通道 / 精排 | Recall@1 | Recall@3 | Recall@5 | MRR@5 | nDCG@5 | p50 (ms) | p95 (ms) |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| 仅关键词通道 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 7.1 | 8.5 |
-| 混合检索 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 2749.2 | 6389.0 |
+| 仅关键词通道 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 9.9 | 13.3 |
+| 混合检索（单条 CTE + RRF） | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 2770.1 | 4357.2 |
+| 混合检索（单条 CTE + LLM 精排） | 0.955 | 1.000 | 1.000 | 0.977 | 0.983 | 5779.0 | 9596.3 |
 
-混合通道对不可回答问题的零命中率是 0.667：余弦相似度低于 `RETRIEVAL_MIN_SIMILARITY`（默认 0.35）的候选会在调用模型前丢掉。细节见 [`evals/README.md`](evals/README.md)。
+- **不可回答拒答**：混合通道零命中率 `0.667`（4/6 直接被 `RETRIEVAL_MIN_SIMILARITY=0.35` 过滤拒答，其余 2/6 经提示词拒答，端到端不可回答拒答率 `1.000`）；
+- **条件改写双口径（独立测延迟）**：标准问题（28 题）`rewrite=off` p95 `4565.8ms` vs `rewrite=on` p95 `6782.2ms`，共调用改写 LLM `4` 次（全为首轮空召回的不可回答题）、采纳 `0` 次；错别字子集（6 题）调用 `2` 次、采纳 `2` 次，Recall@1 / Recall@5 从 `0.750` 提升至 `1.000`（p50 `2070.5ms → 3819.9ms`）。细节见 [`evals/README.md`](evals/README.md)。
 
 ## 📁 项目结构
 

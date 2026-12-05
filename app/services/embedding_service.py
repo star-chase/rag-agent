@@ -4,6 +4,7 @@ OpenAI 兼容接口按批发送字符串。豆包多模态接口一次只接受�
 请求体是 `{type, text}`，并用 `dimensions` 指定输出宽度。
 """
 import asyncio
+import os
 
 import httpx
 from loguru import logger
@@ -53,13 +54,28 @@ def _check_dim(vectors: list[list[float]]) -> list[list[float]]:
     return vectors
 
 
+def _new_async_client() -> httpx.AsyncClient:
+    """创建异步 HTTP 客户端；遇到畸形 NO_PROXY（如 WSL 的 [::1]）时显式保留 HTTPS_PROXY 降级。"""
+    try:
+        return httpx.AsyncClient(timeout=_TIMEOUT, trust_env=True)
+    except httpx.InvalidURL:
+        proxy = (
+            os.environ.get("HTTPS_PROXY")
+            or os.environ.get("https_proxy")
+            or os.environ.get("HTTP_PROXY")
+            or os.environ.get("http_proxy")
+            or None
+        )
+        return httpx.AsyncClient(timeout=_TIMEOUT, trust_env=False, proxy=proxy)
+
+
 async def _post_embeddings(
     payload: dict,
     client: httpx.AsyncClient | None = None,
 ) -> list[list[float]]:
     # 直连方舟会超时，跟随 HTTPS_PROXY；对代理偶发 TLS/连接抖动做有限次退避重试。
     owns_client = client is None
-    active_client = client or httpx.AsyncClient(timeout=_TIMEOUT, trust_env=True)
+    active_client = client or _new_async_client()
     try:
         for attempt in range(3):
             try:
@@ -81,7 +97,7 @@ async def _post_embeddings(
 async def _embed_batch(texts: list[str]) -> list[list[float]]:
     if uses_multimodal():
         vectors: list[list[float]] = []
-        async with httpx.AsyncClient(timeout=_TIMEOUT, trust_env=True) as client:
+        async with _new_async_client() as client:
             for index, text in enumerate(texts):
                 payload = {
                     "model": settings.embedding_model,

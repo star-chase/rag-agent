@@ -97,6 +97,8 @@ async def test_conditional_rewrite_skips_when_first_pass_hits(client, auth_heade
         db_session, kb_id, "年假", top_k=3, rewriter=counting_rewriter
     )
     assert res.chunks
+    assert res.rewrite_llm_called is False
+    assert res.rewrite_applied is False
     assert res.rewrite_triggered is False
     assert res.rewritten_query is None
     assert calls == 0
@@ -130,10 +132,29 @@ async def test_conditional_rewrite_recovers_empty_first_pass_and_preserves_origi
         db_session, kb_id, "年价有多少天？", top_k=3, rewriter=typo_rewriter
     )
     assert rewrite_calls == 1
+    assert res.rewrite_llm_called is True
+    assert res.rewrite_applied is True
     assert res.rewrite_triggered is True
     assert res.rewritten_query == "年假有多少天？"
     assert seen_queries == ["年价有多少天？", "年假有多少天？"]
     assert res.chunks and "年假" in res.chunks[0].chunk.content
+
+    # 验证「调用了改写器但未采纳（返回原问或 None）」时两个口径严格区分
+    noop_calls = 0
+
+    async def unchanged_rewriter(q: str) -> str | None:
+        nonlocal noop_calls
+        noop_calls += 1
+        return q
+
+    res_noop = await rag_service.search_knowledge_base_with_meta(
+        db_session, kb_id, "年价有多少天？", top_k=3, rewriter=unchanged_rewriter
+    )
+    assert noop_calls == 1
+    assert res_noop.rewrite_llm_called is True
+    assert res_noop.rewrite_applied is False
+    assert res_noop.rewrite_triggered is False
+    assert res_noop.rewritten_query is None
 
     async def noop_empty_retrieve(db, target_kb_id, query, top_k):
         return [], 0
