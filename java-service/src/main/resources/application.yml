@@ -1,0 +1,75 @@
+server:
+  port: ${JAVA_SERVER_PORT:8080}
+
+spring:
+  application:
+    name: rag-business-service
+  main:
+    # 同时引入 webflux 仅用于 WebClient 消费上游 SSE，应用仍以 Servlet/Tomcat 模式运行
+    web-application-type: servlet
+  jackson:
+    property-naming-strategy: SNAKE_CASE
+    serialization:
+      write-dates-as-timestamps: false
+  servlet:
+    multipart:
+      max-file-size: 11MB
+      max-request-size: 12MB
+  datasource:
+    url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5432/rag_agent}
+    username: ${SPRING_DATASOURCE_USERNAME:rag}
+    password: ${SPRING_DATASOURCE_PASSWORD:rag}
+    driver-class-name: org.postgresql.Driver
+    hikari:
+      maximum-pool-size: 20
+      minimum-idle: 4
+      connection-timeout: 10000
+      pool-name: rag-business-hikari
+  data:
+    redis:
+      url: ${REDIS_URL:redis://localhost:6379/0}
+      timeout: 3s
+
+mybatis-plus:
+  configuration:
+    map-underscore-to-camel-case: true
+  global-config:
+    banner: false
+
+springdoc:
+  swagger-ui:
+    path: /docs
+    operations-sorter: method
+  api-docs:
+    path: /v3/api-docs
+
+rag:
+  api-v1-prefix: ${API_V1_PREFIX:/api/v1}
+  cors-origins:
+    - http://localhost:5173
+    - http://localhost:3000
+    - http://localhost:8080
+  jwt:
+    secret: ${JWT_SECRET:please-change-me}
+    expire-minutes: ${JWT_EXPIRE_MINUTES:1440}
+  ai:
+    base-url: ${RAG_AI_BASE_URL:http://127.0.0.1:8000}
+    internal-token: ${INTERNAL_API_TOKEN:rag-internal-dev-token}
+    connect-timeout-seconds: 10
+    read-timeout-seconds: 120
+    stream-timeout-seconds: 180
+  storage:
+    backend: ${STORAGE_BACKEND:local}
+    local-root: ${STORAGE_LOCAL_ROOT:../uploads}
+    s3:
+      endpoint: ${S3_ENDPOINT:http://localhost:9000}
+      access-key: ${S3_ACCESS_KEY:rag}
+      secret-key: ${S3_SECRET_KEY:ragsecret}
+      bucket: ${S3_BUCKET:rag-documents}
+  rate-limit-per-minute: ${RATE_LIMIT_PER_MINUTE:30}
+  cache-ttl-seconds: ${QA_CACHE_TTL_SECONDS:3600}
+  static-dir: ${RAG_STATIC_DIR:../app/static}
+
+logging:
+  pattern:
+    console: "%d{yyyy-MM-dd HH:mm:ss.SSS} %-5level [%X{request_id:--}] %logger{36} - %msg%n"

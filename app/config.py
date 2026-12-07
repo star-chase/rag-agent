@@ -82,6 +82,9 @@ class Settings(BaseSettings):
     # 限流
     rate_limit_per_minute: int = 30
 
+    # 内部服务鉴权（Java 业务层 -> Python AI 层 X-Internal-Token）
+    internal_api_token: str = "rag-internal-dev-token"
+
 
 @lru_cache
 def get_settings() -> Settings:

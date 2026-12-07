@@ -31,42 +31,47 @@
 | 部署 | docker-compose 一键启动（自建 Postgres 镜像：pgvector + pg_jieba / redis / minio / api / worker） |
 | 演示前端 | 同源托管在 `/`（`/demo/` 亦可）：登录 / 知识库 / 文档上传与状态 / **查看分块内容** / **SSE 流式问答 + 引用卡片** / 健康检查；零依赖零构建 |
 
-## 🏗️ 架构
+## 🏗️ 架构（Java 业务层 + Python AI/模型层双服务）
 
 ```text
-┌─────────────┐   HTTP/SSE   ┌──────────────────────────────┐
-│  Web 前端     │ ──────────▶ │  FastAPI (api)                │
-└─────────────┘              │  ├─ /auth      认证/JWT        │
-                             │  ├─ /knowledge-bases  用户 KB   │
-                             │  ├─ /documents    上传/状态    │
-                             │  ├─ /conversations 问答/SSE   │
-                             │  └─ /health       探活        │
-                             └───────┬──────────────┬────────┘
-                                     │              │
-                          ┌──────────▼───┐   ┌─────▼─────┐
-                          │ PostgreSQL   │   │  Redis    │
-                          │ + pgvector   │   │ 缓存/限流  │
-                          │ (chunks 向量) │   │ Celery broker│
-                          └──────────────┘   └─────┬─────┘
-                                                   │ 任务
-                                          ┌────────▼────────┐
-                                          │ Celery worker   │
-                                          │ 解析→分块→向量化 │
-                                          └─────────────────┘
-                                   ┌─────────────────────────┐
-                                   │ 对象存储（MinIO/S3 或本地）│
-                                   └─────────────────────────┘
+┌─────────────┐   HTTP/SSE (:8080)  ┌───────────────────────────────────────┐
+│  Web 前端    │ ──────────────────▶ │  Java 业务层 (Spring Boot 3.4 · J21)  │
+│  / API / MCP │                     │  ├─ /api/v1/auth       BCrypt + JWT   │
+└─────────────┘                     │  ├─ /api/v1/knowledge-bases  多租户   │
+                                    │  ├─ /api/v1/documents   上传/对象存储  │
+                                    │  ├─ /api/v1/conversations 限流/缓存/SSE│
+                                    │  ├─ /api/v1/health      聚合健康探活   │
+                                    │  └─ /mcp                透明代理       │
+                                    └──────┬────────────┬──────────────┬────┘
+                                           │            │              │
+                        ┌──────────────────▼──┐   ┌─────▼─────┐  ┌─────▼──────────────────────┐
+                        │ PostgreSQL + pgvector│   │   Redis   │  │ Python AI 计算层 (:8000)    │
+                        │ + pg_jieba          │   │ 限流/缓存  │  │ /internal/v1/* (Token 鉴权) │
+                        │ (业务表 + 向量检索)   │   │Celery队列 │  │ ├─ /ingest/documents/{id}   │
+                        └──────────────────▲──┘   └─────┬─────┘  │ ├─ /rag/contextualize       │
+                                           │            │        │ ├─ /rag/ask                 │
+                                           │   ┌────────▼───────┐│ └─ /rag/ask-stream (SSE)    │
+                                           └───┤ Celery Worker  │└─────────────┬──────────────┘
+                                               │ 解析→分块→向量化│              │
+                                               └────────┬───────┘              ▼
+                                                        │             外部 LLM / Embedding
+                                               ┌────────▼────────┐        / Rerank API
+                                               │ MinIO / Local   │
+                                               └─────────────────┘
 ```
+
+### Java 与 Python 职责边界
+
+| 层级 | 技术栈 | 核心职责 |
+|---|---|---|
+| **Java 业务层**（`java-service/`，`:8080`） | Spring Boot 3.4 / Java 21 / Maven / MyBatis-Plus / RestClient & WebClient / Auth0 JWT / MinIO | 对外统一网关与业务底座：认证鉴权（与 PyJWT/bcrypt 互通）、多租户隔离（越权 404）、知识库与文档管理、对象存储、会话与消息持久化、Redis 滑动窗口 Lua 限流、多轮隔离热点缓存、两段短事务 SSE 透传、同源静态前端托管与 `/mcp` 代理 |
+| **Python AI/模型层**（`app/`，`:8000`） | FastAPI / SQLAlchemy Async / Celery / pypdf / httpx | 专注 AI 计算与模型调用：`/internal/v1/*` 内部接口（`X-Internal-Token` 鉴权）、PDF/MD/TXT 解析、结构化递归/父子块分块、Embedding 分批向量化、pgvector + pg_jieba 单条 CTE 混合检索、多轮指代消解、条件改写、精排与 LLM 普通/流式生成（同时完整保留原对外路由、MCP、评测与测试兼容） |
 
 ## 🧱 技术栈
 
-- **Python 3.12+ / FastAPI / Pydantic v2 / SQLAlchemy 2.0（异步）**
-- **PostgreSQL + pgvector**（HNSW 向量索引）
-- **Redis**（缓存 / 限流 / Celery broker）
-- **Celery**（异步任务，acks_late + 自动重试）
-- **httpx**（OpenAI 兼容 LLM / Embedding 客户端）
-- **MinIO / S3**（对象存储，本地调试可用 local 后端）
-- **Docker + docker-compose**、pytest、ruff
+- **Java 业务层**：Java 21 / Spring Boot 3.4 / Maven / MyBatis-Plus 3.5 / Spring WebClient & RestClient / Auth0 JWT / BCrypt / MinIO SDK / SpringDoc OpenAPI（`/docs`）
+- **Python AI 层**：Python 3.12+ / FastAPI / Pydantic v2 / SQLAlchemy 2.0（异步）/ Celery / httpx / pypdf
+- **基础组件**：PostgreSQL + pgvector + pg_jieba、Redis（缓存 / Lua 限流 / Celery broker）、MinIO / S3、Docker + docker-compose、pytest、ruff、JUnit 5 / MockMvc / MockWebServer
 
 ## 🚀 快速开始
 
@@ -90,7 +95,9 @@ docker compose logs -f api     # API 日志
 docker compose logs -f worker  # 文档处理任务日志
 
 # 4. 访问
-open http://localhost:8000/docs
+open http://localhost:8080/        # Java 业务层统一入口（含演示前端）
+open http://localhost:8080/docs    # Java 业务层 Swagger 文档
+open http://localhost:8000/docs    # Python AI 计算层文档（向后兼容保留）
 
 # 停止 / 清理（保留数据卷）
 docker compose down
@@ -115,8 +122,12 @@ cp .env.example .env
 # 本地无 Redis 调试：CELERY_TASK_ALWAYS_EAGER=true（文档处理同步执行）
 
 python -m app.db.init_db          # 建表 + 扩展 + 索引
-uvicorn app.main:app --reload     # 启动 API
+uvicorn app.main:app --port 8000  # 启动 Python AI 计算服务
 celery -A app.workers.celery_app worker -l info   # 启动 worker（eager 模式可跳过）
+
+# 启动 Java 业务层（对外 8080，调用 8000 端口的 Python AI 服务；需要 JDK 21 + Maven）
+mvn -f java-service/pom.xml spring-boot:run
+# 或打包运行：mvn -f java-service/pom.xml package -DskipTests && java -jar java-service/target/rag-business.jar
 ```
 
 ### 最小演示（fake 模式，无需任何 API key）
@@ -434,18 +445,28 @@ CI 默认 `EMBEDDING_MODE=fake`：向量没有语义，用查询自带的 `terms
 
 ```text
 rag-agent/
-├── app/
-│   ├── main.py                 # FastAPI 入口（路由注册 / CORS / lifespan / /demo 静态托管）
-│   ├── static/                 # 演示前端（index.html + app.js + styles.css，零依赖）
+├── java-service/               # Java 业务层（Spring Boot 3.4 + Java 21 + MyBatis-Plus，:8080）
+│   ├── pom.xml / Dockerfile
+│   └── src/main/java/com/ragagent/
+│       ├── config/             # RagProperties / WebMvc(静态前端托管) / MyBatisPlus / RestClient & WebClient / OpenAPI
+│       ├── security/           # RequestIdFilter / JwtAuthFilter / JwtService(Auth0) / PasswordService(BCrypt)
+│       ├── entity/ & mapper/   # users / knowledge_bases / documents / chunks(只读无向量) / conversations / messages(JSONB)
+│       ├── storage/            # Local / MinIO S3 双后端对象存储
+│       ├── client/             # PythonAiClient（/internal/v1/* 同步 + WebClient SSE 流式 + MCP 代理）
+│       ├── service/            # auth / kb / document / rate_limit(Lua) / qa_cache / chat(两段短事务SSE) / health
+│       └── controller/         # 对外 /api/v1/* REST 控制器 + POST /mcp 代理
+├── app/                        # Python AI/模型计算层（FastAPI，:8000，完整向后兼容）
+│   ├── main.py                 # FastAPI 入口（含 /internal/v1/* 与原 /api/v1/*）
+│   ├── static/                 # 演示前端（index.html + app.js + styles.css，Java/Python 共用一份）
 │   ├── config.py               # pydantic-settings 配置（.env）
-│   ├── api/routes/             # 路由层：auth / knowledge_bases / documents / conversations / health
+│   ├── api/routes/             # 路由层：internal(供Java调用) + auth / kb / documents / conversations / health / mcp
 │   ├── core/                   # 公共能力：security(JWT/bcrypt) / deps(依赖) / redis / storage
 │   ├── db/                     # session / base / models（user/kb/document/chunk/conversation）+ seed_demo
-│   ├── schemas/                # Pydantic 请求/响应模型
-│   ├── services/               # 业务层：auth / kb / ingest / embedding / llm / rag / chat
+│   ├── schemas/                # Pydantic 请求/响应模型（含 schemas/internal.py）
+│   ├── services/               # 核心算法：ingest / embedding / llm / rag / rerank / query_rewrite / chat
 │   ├── mcp/                    # MCP server：JSON-RPC 协议层 + 工具表 + stdio 服务
 │   └── workers/                # Celery 应用与任务（文档摄入）
-├── tests/                      # pytest（单元 + API 集成）
+├── tests/                      # pytest（单元 + API + 隔离 + 内部 AI 接口测试）
 ├── evals/                      # 检索质量评测（golden 语料 + 查询集 + 报告）
 ├── Dockerfile / docker-compose.yml
 └── requirements.txt

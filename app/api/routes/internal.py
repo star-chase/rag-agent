@@ -1,0 +1,283 @@
+"""内部 AI / 模型计算路由（/internal/v1/*）：专供 Java 业务层调用。
+
+职责边界：
+- 仅执行文档摄入调度、多轮指代消解、混合检索、精排与 LLM 普通/流式生成；
+- 检索与流式生成均采用短会话模式，LLM 调用期间零数据库连接占用；
+- 不写 users / knowledge_bases / conversations / messages 业务表，不直接管理业务会话缓存；
+- 统一由 X-Internal-Token 共享密钥保护，并记录 X-Request-Id 便于跨服务追踪。
+"""
+
+from __future__ import annotations
+
+import hmac
+import json
+
+from fastapi import APIRouter, Body, Depends, Header, HTTPException, Request, Response, status
+from fastapi.responses import StreamingResponse
+from loguru import logger
+from sqlalchemy import text
+
+from app.config import settings
+from app.core.redis import get_redis
+from app.db.models import Document
+from app.db.session import AsyncSessionLocal
+from app.schemas.internal import (
+    InternalContextualizeRequest,
+    InternalContextualizeResponse,
+    InternalHealthResponse,
+    InternalIngestRequest,
+    InternalIngestResponse,
+    InternalRagAskRequest,
+    InternalRagAskResponse,
+)
+from app.services import llm_service, query_rewrite_service, rag_service
+from app.services.ingest_service import process_document
+from app.services.rag_service import REFUSAL_TEXT
+from app.workers.ingest_tasks import process_document_task
+
+router = APIRouter(prefix="/internal/v1", tags=["internal-ai"])
+
+
+def verify_internal_token(
+    x_internal_token: str | None = Header(default=None, alias="X-Internal-Token"),
+) -> None:
+    """校验 Java 业务层传入的内部共享密钥；配置为空字符串时跳过校验。"""
+    expected = (settings.internal_api_token or "").strip()
+    if not expected:
+        return
+    provided = (x_internal_token or "").strip()
+    if not provided or not hmac.compare_digest(provided, expected):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="无效的内部服务凭证",
+        )
+
+
+def _request_id(request: Request) -> str:
+    return request.headers.get("X-Request-Id", "-")
+
+
+@router.get("/health", response_model=InternalHealthResponse, dependencies=[Depends(verify_internal_token)])
+async def internal_health() -> InternalHealthResponse:
+    """内部 AI 引擎健康检查：返回 DB/Redis 状态与当前模型/检索运行时配置。"""
+    checks: dict[str, str] = {"db": "ok", "redis": "ok"}
+
+    try:
+        async with AsyncSessionLocal() as db:
+            await db.execute(text("SELECT 1"))
+    except Exception:  # noqa: BLE001
+        checks["db"] = "error"
+
+    try:
+        await get_redis().ping()
+    except Exception:  # noqa: BLE001
+        checks["redis"] = "error"
+
+    overall = "ok" if all(v == "ok" for v in checks.values()) else "degraded"
+    return InternalHealthResponse(
+        status=overall,
+        checks=checks,
+        ai_config={
+            "llm_mode": settings.llm_mode,
+            "llm_model": settings.llm_model,
+            "embedding_mode": settings.embedding_mode,
+            "embedding_model": settings.embedding_model,
+            "embedding_dim": settings.embedding_dim,
+            "rerank_mode": settings.rerank_mode,
+            "chunk_strategy": settings.chunk_strategy,
+            "celery_always_eager": settings.celery_task_always_eager,
+        },
+    )
+
+
+@router.post(
+    "/ingest/documents/{doc_id}",
+    response_model=InternalIngestResponse,
+    dependencies=[Depends(verify_internal_token)],
+)
+async def internal_ingest_document(
+    doc_id: int,
+    request: Request,
+    response: Response,
+    data: InternalIngestRequest | None = Body(default=None),
+) -> InternalIngestResponse:
+    """触发文档摄入：Java 完成对象存储与 Document 落库后调用本端点执行解析/分块/向量化。"""
+    req_id = _request_id(request)
+    async with AsyncSessionLocal() as db:
+        doc = await db.get(Document, doc_id)
+        if doc is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="文档不存在")
+
+    run_sync = data.sync if (data is not None and data.sync is not None) else settings.celery_task_always_eager
+    if run_sync:
+        logger.info("[req={}] internal sync ingest start doc_id={}", req_id, doc_id)
+        try:
+            await process_document(doc_id)
+        except Exception as exc:  # noqa: BLE001
+            # process_document 已将文档状态标记为 failed 并记录 error_message，这里回读最新状态返回给业务层
+            logger.warning("[req={}] internal sync ingest failed doc_id={}: {}", req_id, doc_id, exc)
+
+        async with AsyncSessionLocal() as db:
+            refreshed = await db.get(Document, doc_id)
+            if refreshed is None:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="文档不存在")
+            return InternalIngestResponse(
+                document_id=refreshed.id,
+                mode="sync",
+                status=refreshed.status,
+                chunk_count=refreshed.chunk_count,
+                error_message=refreshed.error_message,
+            )
+
+    task = process_document_task.delay(doc_id)
+    response.status_code = status.HTTP_202_ACCEPTED
+    logger.info("[req={}] internal async ingest queued doc_id={} task_id={}", req_id, doc_id, task.id)
+    return InternalIngestResponse(
+        document_id=doc_id,
+        mode="async",
+        status="queued",
+        task_id=str(task.id),
+        chunk_count=0,
+    )
+
+
+@router.post(
+    "/rag/contextualize",
+    response_model=InternalContextualizeResponse,
+    dependencies=[Depends(verify_internal_token)],
+)
+async def internal_contextualize(
+    data: InternalContextualizeRequest,
+    request: Request,
+) -> InternalContextualizeResponse:
+    """多轮追问判定与指代补全：供 Java 业务层生成独立检索句与隔离缓存键。"""
+    req_id = _request_id(request)
+    context_dependent = bool(data.history) and query_rewrite_service.is_context_dependent_followup(
+        data.question
+    )
+    if not context_dependent:
+        return InternalContextualizeResponse(context_dependent=False, standalone_query=None)
+
+    history_dicts = [turn.model_dump() for turn in data.history]
+    standalone = await query_rewrite_service.contextualize_followup_query(data.question, history_dicts)
+    logger.debug(
+        "[req={}] internal contextualize dependent=True rewritten={}",
+        req_id,
+        standalone is not None,
+    )
+    return InternalContextualizeResponse(context_dependent=True, standalone_query=standalone)
+
+
+@router.post(
+    "/rag/ask",
+    response_model=InternalRagAskResponse,
+    dependencies=[Depends(verify_internal_token)],
+)
+async def internal_rag_ask(
+    data: InternalRagAskRequest,
+    request: Request,
+) -> InternalRagAskResponse:
+    """非流式纯计算 RAG 问答：短会话检索 → 释放 DB 连接 → LLM 生成。"""
+    req_id = _request_id(request)
+    retrieval_query = (data.retrieval_query or data.question).strip()
+    history_dicts = [turn.model_dump() for turn in data.history]
+
+    async with AsyncSessionLocal() as db:
+        search_result = await rag_service.search_knowledge_base_with_meta(
+            db,
+            data.kb_id,
+            retrieval_query,
+            top_k=data.top_k,
+        )
+
+    if not search_result.chunks:
+        logger.info("[req={}] internal rag ask kb_id={} refused (no hits)", req_id, data.kb_id)
+        return InternalRagAskResponse(
+            answer=REFUSAL_TEXT,
+            sources=[],
+            refused=True,
+            rewrite_applied=search_result.rewrite_applied,
+            rewritten_query=search_result.rewritten_query,
+        )
+
+    sources = rag_service.format_sources(search_result.chunks)
+    messages = rag_service.build_messages(data.question, search_result.chunks, history_dicts)
+    answer = await llm_service.chat(messages)
+    logger.info(
+        "[req={}] internal rag ask kb_id={} hits={} rewrite={}",
+        req_id,
+        data.kb_id,
+        len(sources),
+        search_result.rewrite_applied,
+    )
+    return InternalRagAskResponse(
+        answer=answer,
+        sources=sources,
+        refused=False,
+        rewrite_applied=search_result.rewrite_applied,
+        rewritten_query=search_result.rewritten_query,
+    )
+
+
+@router.post(
+    "/rag/ask-stream",
+    dependencies=[Depends(verify_internal_token)],
+)
+async def internal_rag_ask_stream(
+    data: InternalRagAskRequest,
+    request: Request,
+) -> StreamingResponse:
+    """流式纯计算 RAG 问答（SSE）：短会话检索释放 DB 连接后，流式推送 sources -> delta* -> done。"""
+    req_id = _request_id(request)
+    retrieval_query = (data.retrieval_query or data.question).strip()
+    history_dicts = [turn.model_dump() for turn in data.history]
+
+    async def event_gen():
+        async with AsyncSessionLocal() as db:
+            search_result = await rag_service.search_knowledge_base_with_meta(
+                db,
+                data.kb_id,
+                retrieval_query,
+                top_k=data.top_k,
+            )
+
+        if not search_result.chunks:
+            yield f"data: {json.dumps({'type': 'sources', 'sources': []}, ensure_ascii=False)}\n\n"
+            yield f"data: {json.dumps({'type': 'delta', 'text': REFUSAL_TEXT}, ensure_ascii=False)}\n\n"
+            done_payload = {
+                "type": "done",
+                "refused": True,
+                "rewrite_applied": search_result.rewrite_applied,
+                "rewritten_query": search_result.rewritten_query,
+            }
+            yield f"data: {json.dumps(done_payload, ensure_ascii=False)}\n\n"
+            return
+
+        sources = rag_service.format_sources(search_result.chunks)
+        messages = rag_service.build_messages(data.question, search_result.chunks, history_dicts)
+        yield f"data: {json.dumps({'type': 'sources', 'sources': sources}, ensure_ascii=False)}\n\n"
+
+        try:
+            async for piece in llm_service.chat_stream(messages):
+                if await request.is_disconnected():
+                    logger.info("[req={}] internal rag stream client disconnected", req_id)
+                    return
+                yield f"data: {json.dumps({'type': 'delta', 'text': piece}, ensure_ascii=False)}\n\n"
+        except Exception as exc:  # noqa: BLE001
+            logger.error("[req={}] internal rag stream error: {}", req_id, exc)
+            yield f"data: {json.dumps({'type': 'error', 'detail': '生成回答时出错'}, ensure_ascii=False)}\n\n"
+            return
+
+        done_payload = {
+            "type": "done",
+            "refused": False,
+            "rewrite_applied": search_result.rewrite_applied,
+            "rewritten_query": search_result.rewritten_query,
+        }
+        yield f"data: {json.dumps(done_payload, ensure_ascii=False)}\n\n"
+
+    return StreamingResponse(
+        event_gen(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )

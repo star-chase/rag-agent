@@ -16,3 +16,6 @@ uploads/
 class/
 htmlcov/
 .coverage
+java-service/target/
+java-service/.idea/
+*.iml

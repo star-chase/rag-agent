@@ -1,0 +1,164 @@
+package com.ragagent.service;
+
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.ragagent.client.PythonAiClient;
+import com.ragagent.common.ApiException;
+import com.ragagent.dto.DocumentDtos.ChunkOut;
+import com.ragagent.dto.DocumentDtos.DocumentOut;
+import com.ragagent.dto.DocumentDtos.DocumentStatusOut;
+import com.ragagent.dto.InternalAiDtos.IngestResponse;
+import com.ragagent.entity.DocumentEntity;
+import com.ragagent.entity.KnowledgeBaseEntity;
+import com.ragagent.mapper.ChunkMapper;
+import com.ragagent.mapper.DocumentMapper;
+import com.ragagent.storage.StorageService;
+import java.io.IOException;
+import java.util.List;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.web.multipart.MultipartFile;
+
+@Service
+public class DocumentService {
+
+    public static final int MAX_UPLOAD_SIZE = 10 * 1024 * 1024;
+    private static final Logger log = LoggerFactory.getLogger(DocumentService.class);
+
+    private final KnowledgeBaseService knowledgeBaseService;
+    private final DocumentMapper documentMapper;
+    private final ChunkMapper chunkMapper;
+    private final StorageService storageService;
+    private final PythonAiClient pythonAiClient;
+    private final QaCacheService qaCacheService;
+    private final TransactionTemplate transactionTemplate;
+
+    public DocumentService(
+            KnowledgeBaseService knowledgeBaseService,
+            DocumentMapper documentMapper,
+            ChunkMapper chunkMapper,
+            StorageService storageService,
+            PythonAiClient pythonAiClient,
+            QaCacheService qaCacheService,
+            TransactionTemplate transactionTemplate
+    ) {
+        this.knowledgeBaseService = knowledgeBaseService;
+        this.documentMapper = documentMapper;
+        this.chunkMapper = chunkMapper;
+        this.storageService = storageService;
+        this.pythonAiClient = pythonAiClient;
+        this.qaCacheService = qaCacheService;
+        this.transactionTemplate = transactionTemplate;
+    }
+
+    public DocumentOut upload(Long kbId, Long ownerId, MultipartFile file) {
+        KnowledgeBaseEntity kb = knowledgeBaseService.requireOwned(kbId, ownerId);
+        if (file == null) {
+            throw ApiException.badRequest("未上传文件");
+        }
+        String filename = (file.getOriginalFilename() == null || file.getOriginalFilename().isBlank())
+                ? "unnamed"
+                : file.getOriginalFilename();
+        String fileType = StorageService.guessFileType(filename);
+
+        byte[] data;
+        try {
+            data = file.getBytes();
+        } catch (IOException ex) {
+            throw ApiException.badRequest("读取上传文件失败");
+        }
+        if (data.length == 0) {
+            throw ApiException.badRequest("文件内容为空");
+        }
+        if (data.length > MAX_UPLOAD_SIZE) {
+            throw ApiException.payloadTooLarge("文件超过 10MB 限制");
+        }
+
+        String storageKey = StorageService.makeStorageKey(kb.getId(), filename);
+        storageService.upload(storageKey, data, file.getContentType());
+
+        // 短事务先落库并提交，确保下游 Python / Celery Worker 立即可见该文档记录
+        DocumentEntity doc = transactionTemplate.execute(status -> {
+            DocumentEntity entity = new DocumentEntity();
+            entity.setKnowledgeBaseId(kb.getId());
+            entity.setFilename(filename);
+            entity.setStorageKey(storageKey);
+            entity.setFileType(fileType);
+            entity.setFileSize(data.length);
+            entity.setStatus(DocumentEntity.STATUS_PENDING);
+            entity.setChunkCount(0);
+            documentMapper.insert(entity);
+            return entity;
+        });
+        if (doc == null || doc.getId() == null) {
+            throw new IllegalStateException("创建文档记录失败");
+        }
+
+        try {
+            IngestResponse ingestResp = pythonAiClient.triggerIngest(doc.getId(), null);
+            if (ingestResp != null && "sync".equalsIgnoreCase(ingestResp.mode())) {
+                DocumentEntity refreshed = documentMapper.selectById(doc.getId());
+                if (refreshed != null) {
+                    return DocumentOut.from(refreshed);
+                }
+            }
+        } catch (RuntimeException ex) {
+            log.error("Failed to dispatch ingest for doc_id={}: {}", doc.getId(), ex.getMessage());
+            transactionTemplate.executeWithoutResult(status -> {
+                DocumentEntity failed = documentMapper.selectById(doc.getId());
+                if (failed != null && DocumentEntity.STATUS_PENDING.equals(failed.getStatus())) {
+                    failed.setStatus(DocumentEntity.STATUS_FAILED);
+                    String err = ex.getMessage() != null ? ex.getMessage() : "触发 AI 摄入失败";
+                    failed.setErrorMessage(err.length() > 1000 ? err.substring(0, 1000) : err);
+                    documentMapper.updateById(failed);
+                }
+            });
+            throw ex;
+        }
+        return DocumentOut.from(doc);
+    }
+
+    public List<DocumentOut> listDocuments(Long kbId, Long ownerId) {
+        KnowledgeBaseEntity kb = knowledgeBaseService.requireOwned(kbId, ownerId);
+        List<DocumentEntity> rows = documentMapper.selectList(
+                new LambdaQueryWrapper<DocumentEntity>()
+                        .eq(DocumentEntity::getKnowledgeBaseId, kb.getId())
+                        .orderByDesc(DocumentEntity::getId)
+        );
+        return rows.stream().map(DocumentOut::from).toList();
+    }
+
+    public DocumentEntity requireOwnedDocument(Long docId, Long ownerId) {
+        DocumentEntity doc = documentMapper.findOwnedById(docId, ownerId);
+        if (doc == null) {
+            throw ApiException.notFound("文档不存在");
+        }
+        return doc;
+    }
+
+    public DocumentOut getDocument(Long docId, Long ownerId) {
+        return DocumentOut.from(requireOwnedDocument(docId, ownerId));
+    }
+
+    public DocumentStatusOut getDocumentStatus(Long docId, Long ownerId) {
+        return DocumentStatusOut.from(requireOwnedDocument(docId, ownerId));
+    }
+
+    public List<ChunkOut> listDocumentChunks(Long docId, Long ownerId) {
+        DocumentEntity doc = requireOwnedDocument(docId, ownerId);
+        return chunkMapper.findViewsByDocumentId(doc.getId()).stream()
+                .map(ChunkOut::from)
+                .toList();
+    }
+
+    @Transactional
+    public void deleteDocument(Long docId, Long ownerId) {
+        DocumentEntity doc = requireOwnedDocument(docId, ownerId);
+        Long kbId = doc.getKnowledgeBaseId();
+        storageService.delete(doc.getStorageKey());
+        documentMapper.deleteById(doc.getId());
+        qaCacheService.invalidateKbCache(kbId);
+    }
+}

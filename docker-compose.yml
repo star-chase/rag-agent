@@ -79,6 +79,7 @@ services:
       CELERY_RESULT_BACKEND: redis://redis:6379/2
       S3_ENDPOINT: http://minio:9000
       STORAGE_BACKEND: s3   # 覆盖 .env：容器内必须用 S3 后端持久化
+      INTERNAL_API_TOKEN: ${INTERNAL_API_TOKEN:-rag-internal-dev-token}
     ports:
       - "8000:8000"
     volumes:
@@ -119,6 +120,43 @@ services:
         condition: service_completed_successfully
       minio-init:
         condition: service_completed_successfully
+
+  # Java 业务层（Spring Boot 3.4 + Java 21 + MyBatis-Plus，统一对外端口 8080）
+  java-api:
+    build:
+      context: ./java-service
+    env_file: .env
+    environment:
+      JAVA_SERVER_PORT: 8080
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/rag_agent
+      SPRING_DATASOURCE_USERNAME: rag
+      SPRING_DATASOURCE_PASSWORD: rag
+      REDIS_URL: redis://redis:6379/0
+      RAG_AI_BASE_URL: http://api:8000
+      INTERNAL_API_TOKEN: ${INTERNAL_API_TOKEN:-rag-internal-dev-token}
+      STORAGE_BACKEND: s3
+      S3_ENDPOINT: http://minio:9000
+      S3_ACCESS_KEY: rag
+      S3_SECRET_KEY: ragsecret
+      S3_BUCKET: rag-documents
+      RAG_STATIC_DIR: /app/static
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./app/static:/app/static:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+      init:
+        condition: service_completed_successfully
+      minio-init:
+        condition: service_completed_successfully
+      api:
+        condition: service_started
 
 volumes:
   pgdata:

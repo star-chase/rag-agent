@@ -1,0 +1,219 @@
+package com.ragagent.config;
+
+import java.util.List;
+import org.springframework.boot.context.properties.ConfigurationProperties;
+
+@ConfigurationProperties(prefix = "rag")
+public class RagProperties {
+
+    private String apiV1Prefix = "/api/v1";
+    private List<String> corsOrigins = List.of("http://localhost:5173", "http://localhost:3000", "http://localhost:8080");
+    private Jwt jwt = new Jwt();
+    private Ai ai = new Ai();
+    private Storage storage = new Storage();
+    private int rateLimitPerMinute = 30;
+    private long cacheTtlSeconds = 3600;
+    private String staticDir = "../app/static";
+
+    public String getApiV1Prefix() {
+        return apiV1Prefix;
+    }
+
+    public void setApiV1Prefix(String apiV1Prefix) {
+        this.apiV1Prefix = apiV1Prefix;
+    }
+
+    public List<String> getCorsOrigins() {
+        return corsOrigins;
+    }
+
+    public void setCorsOrigins(List<String> corsOrigins) {
+        this.corsOrigins = corsOrigins;
+    }
+
+    public Jwt getJwt() {
+        return jwt;
+    }
+
+    public void setJwt(Jwt jwt) {
+        this.jwt = jwt;
+    }
+
+    public Ai getAi() {
+        return ai;
+    }
+
+    public void setAi(Ai ai) {
+        this.ai = ai;
+    }
+
+    public Storage getStorage() {
+        return storage;
+    }
+
+    public void setStorage(Storage storage) {
+        this.storage = storage;
+    }
+
+    public int getRateLimitPerMinute() {
+        return rateLimitPerMinute;
+    }
+
+    public void setRateLimitPerMinute(int rateLimitPerMinute) {
+        this.rateLimitPerMinute = rateLimitPerMinute;
+    }
+
+    public long getCacheTtlSeconds() {
+        return cacheTtlSeconds;
+    }
+
+    public void setCacheTtlSeconds(long cacheTtlSeconds) {
+        this.cacheTtlSeconds = cacheTtlSeconds;
+    }
+
+    public String getStaticDir() {
+        return staticDir;
+    }
+
+    public void setStaticDir(String staticDir) {
+        this.staticDir = staticDir;
+    }
+
+    public static class Jwt {
+        private String secret = "please-change-me";
+        private long expireMinutes = 1440;
+
+        public String getSecret() {
+            return secret;
+        }
+
+        public void setSecret(String secret) {
+            this.secret = secret;
+        }
+
+        public long getExpireMinutes() {
+            return expireMinutes;
+        }
+
+        public void setExpireMinutes(long expireMinutes) {
+            this.expireMinutes = expireMinutes;
+        }
+    }
+
+    public static class Ai {
+        private String baseUrl = "http://127.0.0.1:8000";
+        private String internalToken = "rag-internal-dev-token";
+        private int connectTimeoutSeconds = 10;
+        private int readTimeoutSeconds = 120;
+        private int streamTimeoutSeconds = 180;
+
+        public String getBaseUrl() {
+            return baseUrl;
+        }
+
+        public void setBaseUrl(String baseUrl) {
+            this.baseUrl = baseUrl;
+        }
+
+        public String getInternalToken() {
+            return internalToken;
+        }
+
+        public void setInternalToken(String internalToken) {
+            this.internalToken = internalToken;
+        }
+
+        public int getConnectTimeoutSeconds() {
+            return connectTimeoutSeconds;
+        }
+
+        public void setConnectTimeoutSeconds(int connectTimeoutSeconds) {
+            this.connectTimeoutSeconds = connectTimeoutSeconds;
+        }
+
+        public int getReadTimeoutSeconds() {
+            return readTimeoutSeconds;
+        }
+
+        public void setReadTimeoutSeconds(int readTimeoutSeconds) {
+            this.readTimeoutSeconds = readTimeoutSeconds;
+        }
+
+        public int getStreamTimeoutSeconds() {
+            return streamTimeoutSeconds;
+        }
+
+        public void setStreamTimeoutSeconds(int streamTimeoutSeconds) {
+            this.streamTimeoutSeconds = streamTimeoutSeconds;
+        }
+    }
+
+    public static class Storage {
+        private String backend = "local";
+        private String localRoot = "../uploads";
+        private S3 s3 = new S3();
+
+        public String getBackend() {
+            return backend;
+        }
+
+        public void setBackend(String backend) {
+            this.backend = backend;
+        }
+
+        public String getLocalRoot() {
+            return localRoot;
+        }
+
+        public void setLocalRoot(String localRoot) {
+            this.localRoot = localRoot;
+        }
+
+        public S3 getS3() {
+            return s3;
+        }
+
+        public void setS3(S3 s3) {
+            this.s3 = s3;
+        }
+
+        public static class S3 {
+            private String endpoint = "http://localhost:9000";
+            private String accessKey = "rag";
+            private String secretKey = "ragsecret";
+            private String bucket = "rag-documents";
+
+            public String getEndpoint() {
+                return endpoint;
+            }
+
+            public void setEndpoint(String endpoint) {
+                this.endpoint = endpoint;
+            }
+
+            public String getAccessKey() {
+                return accessKey;
+            }
+
+            public void setAccessKey(String accessKey) {
+                this.accessKey = accessKey;
+            }
+
+            public String getSecretKey() {
+                return secretKey;
+            }
+
+            public void setSecretKey(String secretKey) {
+                this.secretKey = secretKey;
+            }
+
+            public String getBucket() {
+                return bucket;
+            }
+
+            public void setBucket(String bucket) {
+                this.bucket = bucket;
+            }
+        }
+    }
+}

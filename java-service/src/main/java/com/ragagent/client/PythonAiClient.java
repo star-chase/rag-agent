@@ -1,0 +1,186 @@
+package com.ragagent.client;
+
+import com.ragagent.common.ApiException;
+import com.ragagent.config.RagProperties;
+import com.ragagent.dto.InternalAiDtos.ContextualizeRequest;
+import com.ragagent.dto.InternalAiDtos.ContextualizeResponse;
+import com.ragagent.dto.InternalAiDtos.HistoryTurn;
+import com.ragagent.dto.InternalAiDtos.IngestRequest;
+import com.ragagent.dto.InternalAiDtos.IngestResponse;
+import com.ragagent.dto.InternalAiDtos.InternalHealthResponse;
+import com.ragagent.dto.InternalAiDtos.RagAskRequest;
+import com.ragagent.dto.InternalAiDtos.RagAskResponse;
+import com.ragagent.security.RequestIdFilter;
+import java.util.List;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.core.ParameterizedTypeReference;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.http.codec.ServerSentEvent;
+import org.springframework.stereotype.Component;
+import org.springframework.web.client.RestClient;
+import org.springframework.web.client.RestClientException;
+import org.springframework.web.client.RestClientResponseException;
+import org.springframework.web.reactive.function.client.WebClient;
+import reactor.core.publisher.Flux;
+
+/**
+ * Python AI / 模型计算服务客户端：
+ * - 同步调用使用 RestClient（健康检查、文档摄入调度、多轮指代补全、非流式问答、MCP 代理）；
+ * - 流式 SSE 问答使用 WebClient 非阻塞逐帧消费，避免整包缓冲。
+ */
+@Component
+public class PythonAiClient {
+
+    public static final String INTERNAL_TOKEN_HEADER = "X-Internal-Token";
+    private static final ParameterizedTypeReference<ServerSentEvent<String>> SSE_TYPE =
+            new ParameterizedTypeReference<>() {};
+
+    private static final Logger log = LoggerFactory.getLogger(PythonAiClient.class);
+
+    private final RestClient restClient;
+    private final WebClient webClient;
+    private final String internalToken;
+
+    public PythonAiClient(
+            @Qualifier("pythonRestClient") RestClient restClient,
+            @Qualifier("pythonWebClient") WebClient webClient,
+            RagProperties properties
+    ) {
+        this.restClient = restClient;
+        this.webClient = webClient;
+        this.internalToken = properties.getAi().getInternalToken();
+    }
+
+    public InternalHealthResponse health() {
+        return restClient.get()
+                .uri("/internal/v1/health")
+                .headers(this::applyInternalHeaders)
+                .retrieve()
+                .body(InternalHealthResponse.class);
+    }
+
+    public IngestResponse triggerIngest(Long documentId, Boolean sync) {
+        try {
+            return restClient.post()
+                    .uri("/internal/v1/ingest/documents/{docId}", documentId)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .headers(this::applyInternalHeaders)
+                    .body(new IngestRequest(sync))
+                    .retrieve()
+                    .body(IngestResponse.class);
+        } catch (RestClientException ex) {
+            log.error("Failed to trigger Python ingest for doc_id={}: {}", documentId, ex.getMessage());
+            throw ApiException.badGateway("AI 文档摄入服务调用失败");
+        }
+    }
+
+    public ContextualizeResponse contextualize(String question, List<HistoryTurn> history) {
+        try {
+            ContextualizeResponse resp = restClient.post()
+                    .uri("/internal/v1/rag/contextualize")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .headers(this::applyInternalHeaders)
+                    .body(new ContextualizeRequest(question, history))
+                    .retrieve()
+                    .body(ContextualizeResponse.class);
+            return resp != null ? resp : new ContextualizeResponse(true, null);
+        } catch (RestClientException ex) {
+            log.warn("Python contextualize failed, fallback to history fingerprint: {}", ex.getMessage());
+            return new ContextualizeResponse(true, null);
+        }
+    }
+
+    public RagAskResponse ask(RagAskRequest request) {
+        try {
+            RagAskResponse resp = restClient.post()
+                    .uri("/internal/v1/rag/ask")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .headers(this::applyInternalHeaders)
+                    .body(request)
+                    .retrieve()
+                    .body(RagAskResponse.class);
+            if (resp == null) {
+                throw ApiException.badGateway("AI 模型服务返回空响应");
+            }
+            return resp;
+        } catch (ApiException ex) {
+            throw ex;
+        } catch (RestClientException ex) {
+            log.error("Python RAG ask failed for kb_id={}: {}", request.kbId(), ex.getMessage());
+            throw ApiException.badGateway("AI 模型计算服务暂时不可用");
+        }
+    }
+
+    public Flux<ServerSentEvent<String>> askStream(RagAskRequest request) {
+        String requestId = MDC.get(RequestIdFilter.MDC_KEY);
+        return webClient.post()
+                .uri("/internal/v1/rag/ask-stream")
+                .contentType(MediaType.APPLICATION_JSON)
+                .accept(MediaType.TEXT_EVENT_STREAM)
+                .headers(headers -> {
+                    if (internalToken != null && !internalToken.isBlank()) {
+                        headers.set(INTERNAL_TOKEN_HEADER, internalToken);
+                    }
+                    if (requestId != null && !requestId.isBlank()) {
+                        headers.set(RequestIdFilter.HEADER_NAME, requestId);
+                    }
+                })
+                .bodyValue(request)
+                .retrieve()
+                .bodyToFlux(SSE_TYPE);
+    }
+
+    public ResponseEntity<byte[]> forwardMcp(byte[] rawBody, String authorizationHeader, String contentType) {
+        try {
+            return restClient.post()
+                    .uri("/mcp")
+                    .headers(headers -> {
+                        if (authorizationHeader != null && !authorizationHeader.isBlank()) {
+                            headers.set(HttpHeaders.AUTHORIZATION, authorizationHeader);
+                        }
+                        if (contentType != null && !contentType.isBlank()) {
+                            headers.set(HttpHeaders.CONTENT_TYPE, contentType);
+                        } else {
+                            headers.setContentType(MediaType.APPLICATION_JSON);
+                        }
+                        String requestId = MDC.get(RequestIdFilter.MDC_KEY);
+                        if (requestId != null && !requestId.isBlank()) {
+                            headers.set(RequestIdFilter.HEADER_NAME, requestId);
+                        }
+                    })
+                    .body(rawBody != null ? rawBody : new byte[0])
+                    .retrieve()
+                    .toEntity(byte[].class);
+        } catch (RestClientResponseException ex) {
+            HttpHeaders filtered = new HttpHeaders();
+            if (ex.getResponseHeaders() != null) {
+                if (ex.getResponseHeaders().getContentType() != null) {
+                    filtered.setContentType(ex.getResponseHeaders().getContentType());
+                }
+                String mcpVersion = ex.getResponseHeaders().getFirst("MCP-Protocol-Version");
+                if (mcpVersion != null) {
+                    filtered.set("MCP-Protocol-Version", mcpVersion);
+                }
+            }
+            return ResponseEntity.status(ex.getStatusCode()).headers(filtered).body(ex.getResponseBodyAsByteArray());
+        } catch (RestClientException ex) {
+            log.error("MCP proxy failed: {}", ex.getMessage());
+            throw ApiException.badGateway("MCP 上游服务不可用");
+        }
+    }
+
+    private void applyInternalHeaders(HttpHeaders headers) {
+        if (internalToken != null && !internalToken.isBlank()) {
+            headers.set(INTERNAL_TOKEN_HEADER, internalToken);
+        }
+        String requestId = MDC.get(RequestIdFilter.MDC_KEY);
+        if (requestId != null && !requestId.isBlank()) {
+            headers.set(RequestIdFilter.HEADER_NAME, requestId);
+        }
+    }
+}
