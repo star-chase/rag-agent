@@ -24,6 +24,7 @@ jobs:
       TEST_DB_PORT: "5432"
       TEST_DB_USER: rag
       TEST_DB_PASSWORD: rag
+      INTERNAL_API_TOKEN: ci-internal-token-0123456789abcdef0123456789
 
     steps:
       - uses: actions/checkout@v4

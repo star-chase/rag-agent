@@ -83,7 +83,7 @@ cp .env.example .env
 # 编辑 .env：
 #   - 填入 EMBEDDING_API_KEY。当前嵌入是豆包 doubao-embedding-vision-251215，1024 维
 #   - 对话模型可继续用 LLM_MODE=fake，或填入 LLM_API_KEY（OpenAI 兼容，如 DeepSeek/通义）
-#   - 修改 JWT_SECRET 为随机长字符串；非开发环境（ENV!=dev）还必须设置强随机 INTERNAL_API_TOKEN（>=32 字符）
+#   - 修改 JWT_SECRET 为随机长字符串；同时必填强随机 INTERNAL_API_TOKEN（>=32 字符，可用 openssl rand -hex 32 生成）
 #   - 确保 CELERY_TASK_ALWAYS_EAGER=false（生产走 Celery worker）
 
 # 2. 一键启动（自动完成：建表 + pgvector 扩展 + HNSW 索引 + MinIO 桶初始化）

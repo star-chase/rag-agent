@@ -47,7 +47,8 @@ async def upload_document(
         )
 
     storage_key = make_storage_key(kb.id, filename)
-    await get_storage().upload(storage_key, data, content_type=file.content_type)
+    storage = get_storage()
+    await storage.upload(storage_key, data, content_type=file.content_type)
 
     doc = Document(
         knowledge_base_id=kb.id,
@@ -56,9 +57,17 @@ async def upload_document(
         file_type=file_type,
         file_size=len(data),
     )
-    db.add(doc)
-    await db.flush()
-    await db.commit()  # 先提交，让异步任务/新会话能看到该文档
+    try:
+        db.add(doc)
+        await db.flush()
+        await db.commit()  # 先提交，让异步任务/新会话能看到该文档
+    except Exception:
+        await db.rollback()
+        try:
+            await storage.delete(storage_key)
+        except Exception as cleanup_exc:  # noqa: BLE001 清理失败只记日志，不掩盖原始落库异常
+            logger.warning("cleanup orphan upload failed for key={}: {}", storage_key, cleanup_exc)
+        raise
 
     # 投递异步任务；本地调试（always_eager）时直接 await，避免事件循环嵌套
     if settings.celery_task_always_eager:

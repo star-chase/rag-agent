@@ -9,6 +9,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Types;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import org.apache.ibatis.type.BaseTypeHandler;
 import org.apache.ibatis.type.JdbcType;
@@ -95,7 +96,7 @@ public class JsonbListTypeHandler extends BaseTypeHandler<List<Map<String, Objec
     private boolean isPostgres(PreparedStatement ps) {
         try {
             String product = ps.getConnection().getMetaData().getDatabaseProductName();
-            return product != null && product.toLowerCase().contains("postgresql");
+            return product != null && product.toLowerCase(Locale.ROOT).contains("postgresql");
         } catch (SQLException ex) {
             return false;
         }

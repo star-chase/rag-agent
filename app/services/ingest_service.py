@@ -560,8 +560,17 @@ async def process_document(doc_id: int, session_factory=None) -> None:
 
 
 def make_storage_key(kb_id: int, filename: str) -> str:
-    """生成对象存储键：kb/<kb_id>/<uuid>/<filename>。"""
-    return f"kb/{kb_id}/{uuid.uuid4().hex}/{filename}"
+    """生成对象存储键：kb/<kb_id>/<uuid>/<filename>，清洗路径分隔符与控制字符。"""
+    safe_name = (
+        (filename or "unnamed")
+        .replace("\\", "_")
+        .replace("/", "_")
+        .replace("..", "_")
+        .replace("\r", "_")
+        .replace("\n", "_")
+        .replace("\x00", "_")
+    )
+    return f"kb/{kb_id}/{uuid.uuid4().hex}/{safe_name}"
 
 
 def split_into_batches(items: Iterable, size: int) -> Iterable[list]:

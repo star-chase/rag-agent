@@ -15,7 +15,7 @@ rag:
     secret: test-secret-0123456789abcdef0123456789abcdef
     expire-minutes: 60
   ai:
-    internal-token: test-internal-token
+    internal-token: test-internal-token-0123456789abcdef
   storage:
     backend: local
     local-root: target/test-uploads

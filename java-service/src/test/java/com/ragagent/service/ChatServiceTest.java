@@ -19,7 +19,7 @@ import com.ragagent.entity.MessageEntity;
 import com.ragagent.entity.UserEntity;
 import com.ragagent.mapper.ConversationMapper;
 import com.ragagent.mapper.MessageMapper;
-import com.ragagent.service.QaCacheService.ResolvedQuery;
+import com.ragagent.service.QaCacheService.CacheLookupResult;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -77,9 +77,8 @@ class ChatServiceTest {
         kb.setOwnerId(1L);
         when(knowledgeBaseService.requireOwned(20L, 1L)).thenReturn(kb);
         when(messageMapper.selectList(any())).thenReturn(List.of());
-        when(qaCacheService.resolveQueryAndCacheKey(anyLong(), anyString(), anyList()))
-                .thenReturn(new ResolvedQuery("测试问题", "qa:20:abc"));
-        when(qaCacheService.get("qa:20:abc")).thenReturn(Optional.empty());
+        when(qaCacheService.lookupOrResolve(anyLong(), anyString(), anyList()))
+                .thenReturn(new CacheLookupResult(Optional.empty(), "测试问题", List.of("qa:20:abc")));
 
         transactionTemplate = new TransactionTemplate() {
             @Override
@@ -132,7 +131,7 @@ class ChatServiceTest {
                 .as("SSE emitter must complete even when assistant DB persistence fails")
                 .isTrue();
         assertThat(emitter.sentPayloads).anyMatch(s -> s.contains("\"type\":\"error\"") && s.contains("保存回答失败"));
-        verify(qaCacheService, never()).set(anyString(), anyString(), anyList());
+        verify(qaCacheService, never()).setAll(anyList(), anyString(), anyList());
     }
 
     @Test
@@ -184,7 +183,7 @@ class ChatServiceTest {
 
         // 断开后即便上游尝试再发 done，也不会落库 assistant 消息
         sink.tryEmitNext(ServerSentEvent.builder("{\"type\":\"done\",\"refused\":false}").build());
-        verify(qaCacheService, never()).set(anyString(), anyString(), anyList());
+        verify(qaCacheService, never()).setAll(anyList(), anyString(), anyList());
     }
 
     @Test

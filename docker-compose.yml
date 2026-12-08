@@ -80,7 +80,7 @@ services:
       S3_ENDPOINT: http://minio:9000
       ENV: ${ENV:-dev}
       STORAGE_BACKEND: s3   # 覆盖 .env：容器内必须用 S3 后端持久化
-      INTERNAL_API_TOKEN: ${INTERNAL_API_TOKEN:-rag-internal-dev-token}
+      INTERNAL_API_TOKEN: ${INTERNAL_API_TOKEN:?请在 .env 或环境变量中配置至少 32 位强随机 INTERNAL_API_TOKEN}
     expose:
       - "8000"
     volumes:
@@ -135,7 +135,7 @@ services:
       SPRING_DATASOURCE_PASSWORD: rag
       REDIS_URL: redis://redis:6379/0
       RAG_AI_BASE_URL: http://api:8000
-      INTERNAL_API_TOKEN: ${INTERNAL_API_TOKEN:-rag-internal-dev-token}
+      INTERNAL_API_TOKEN: ${INTERNAL_API_TOKEN:?请在 .env 或环境变量中配置至少 32 位强随机 INTERNAL_API_TOKEN}
       STORAGE_BACKEND: s3
       S3_ENDPOINT: http://minio:9000
       S3_ACCESS_KEY: rag

@@ -56,6 +56,17 @@ def _history_fingerprint(history: list[dict]) -> str:
     return hashlib.md5(raw.encode("utf-8")).hexdigest()[:12]
 
 
+def _contextualized_cache_key(kb_id: int, standalone_query: str) -> str:
+    digest = hashlib.md5(standalone_query.strip().lower().encode("utf-8")).hexdigest()
+    return f"qa:{kb_id}:ctx:{digest}"
+
+
+def _history_cache_key(kb_id: int, question: str, history: list[dict]) -> str:
+    fp = _history_fingerprint(history)
+    digest = hashlib.md5(question.strip().lower().encode("utf-8")).hexdigest()
+    return f"qa:{kb_id}:hist:{fp}:{digest}"
+
+
 async def resolve_query_and_cache_key(
     kb_id: int,
     question: str,
@@ -76,12 +87,39 @@ async def resolve_query_and_cache_key(
         question, history, contextualizer=contextualizer
     )
     if standalone:
-        digest = hashlib.md5(standalone.strip().lower().encode("utf-8")).hexdigest()
-        return standalone, f"qa:{kb_id}:ctx:{digest}"
+        return standalone, _contextualized_cache_key(kb_id, standalone)
 
-    fp = _history_fingerprint(history)
-    digest = hashlib.md5(question.strip().lower().encode("utf-8")).hexdigest()
-    return question, f"qa:{kb_id}:hist:{fp}:{digest}"
+    return question, _history_cache_key(kb_id, question, history)
+
+
+async def lookup_cache_or_resolve(
+    kb_id: int,
+    question: str,
+    history: list[dict],
+    contextualizer: Contextualizer | None = None,
+) -> tuple[dict | None, str, list[str]]:
+    """先查本地可推导缓存键，未命中再按需调用 contextualize，避免缓存命中时多走一次 LLM。"""
+    if not history or not query_rewrite_service.is_context_dependent_followup(question):
+        key = _cache_key(kb_id, question)
+        return await _get_cached_answer(key), question, [key]
+
+    hist_key = _history_cache_key(kb_id, question, history)
+    hist_cached = await _get_cached_answer(hist_key)
+    if hist_cached:
+        return hist_cached, question, [hist_key]
+
+    standalone = await query_rewrite_service.contextualize_followup_query(
+        question, history, contextualizer=contextualizer
+    )
+    if standalone:
+        ctx_key = _contextualized_cache_key(kb_id, standalone)
+        ctx_cached = await _get_cached_answer(ctx_key)
+        if ctx_cached:
+            await _set_cached_answer(hist_key, ctx_cached["answer"], ctx_cached.get("sources", []))
+            return ctx_cached, standalone, [ctx_key, hist_key]
+        return None, standalone, [ctx_key, hist_key]
+
+    return None, question, [hist_key]
 
 
 async def invalidate_kb_cache(kb_id: int) -> None:
@@ -115,6 +153,12 @@ async def _set_cached_answer(key: str, answer: str, sources: list[dict], ttl: in
         await get_redis().set(key, json.dumps({"answer": answer, "sources": sources}), ex=ttl)
     except Exception:  # noqa: BLE001
         pass
+
+
+async def _set_cached_answer_keys(keys: list[str], answer: str, sources: list[dict], ttl: int = 3600) -> None:
+    for key in keys:
+        if key:
+            await _set_cached_answer(key, answer, sources, ttl=ttl)
 
 
 async def _save_message(
@@ -171,10 +215,17 @@ async def list_messages(db: AsyncSession, conv: Conversation) -> list[Message]:
     return list(await db.scalars(select(Message).where(Message.conversation_id == conv.id).order_by(Message.id)))
 
 
-async def get_history(db: AsyncSession, conv: Conversation) -> list[dict]:
-    """取最近对话历史，转为 LLM messages 格式。"""
-    messages = await list_messages(db, conv)
-    return [{"role": m.role, "content": m.content} for m in messages[-10:]]
+async def get_history(db: AsyncSession, conv: Conversation, limit: int = 10) -> list[dict]:
+    """仅查最近 N 条对话历史（SQL ORDER BY id DESC LIMIT N），避免全表加载历史消息与大 JSONB sources。"""
+    rows = (
+        await db.execute(
+            select(Message.role, Message.content)
+            .where(Message.conversation_id == conv.id)
+            .order_by(Message.id.desc())
+            .limit(limit)
+        )
+    ).all()
+    return [{"role": role, "content": content} for role, content in reversed(rows)]
 
 
 # ---------- 问答 ----------
@@ -194,10 +245,9 @@ async def ask(
     """非流式问答（带多轮指代消解与上下文隔离缓存）。检索为空时直接拒答，不调用模型。"""
     kb_id = await _require_owned_kb(db, user, conv.knowledge_base_id)
     history = await get_history(db, conv)
-    retrieval_query, cache_key = await resolve_query_and_cache_key(
+    cached, retrieval_query, cache_keys = await lookup_cache_or_resolve(
         kb_id, question, history, contextualizer=contextualizer
     )
-    cached = await _get_cached_answer(cache_key)
     if cached:
         await _save_message(db, conv.id, "user", question)
         await _save_message(db, conv.id, "assistant", cached["answer"], cached.get("sources"))
@@ -207,7 +257,7 @@ async def ask(
     if not chunks:
         await _save_message(db, conv.id, "user", question)
         await _save_message(db, conv.id, "assistant", REFUSAL_TEXT, [])
-        await _set_cached_answer(cache_key, REFUSAL_TEXT, [])
+        await _set_cached_answer_keys(cache_keys, REFUSAL_TEXT, [])
         return {"answer": REFUSAL_TEXT, "sources": [], "cached": False}
 
     messages = rag_service.build_messages(question, chunks, history)
@@ -216,7 +266,7 @@ async def ask(
 
     await _save_message(db, conv.id, "user", question)
     await _save_message(db, conv.id, "assistant", answer, sources)
-    await _set_cached_answer(cache_key, answer, sources)
+    await _set_cached_answer_keys(cache_keys, answer, sources)
     return {"answer": answer, "sources": sources, "cached": False}
 
 
@@ -263,15 +313,14 @@ async def ask_stream_isolated(
     # ---- 段 1：短事务完成历史读取、检索与 user 消息落库 ----
     messages_for_llm: list[dict] | None = None
     sources: list[dict] = []
-    cache_key: str = ""
+    cache_keys: list[str] = []
 
     async with factory() as db:
         conv = await get_conversation(db, conv_id, user_id)
         history = await get_history(db, conv)
-        retrieval_query, cache_key = await resolve_query_and_cache_key(
+        cached, retrieval_query, cache_keys = await lookup_cache_or_resolve(
             kb_id, question, history, contextualizer=contextualizer
         )
-        cached = await _get_cached_answer(cache_key)
         if cached:
             await _save_message(db, conv.id, "user", question)
             msg = await _save_message(
@@ -288,7 +337,7 @@ async def ask_stream_isolated(
             await _save_message(db, conv.id, "user", question)
             msg = await _save_message(db, conv.id, "assistant", REFUSAL_TEXT, [])
             await db.commit()
-            await _set_cached_answer(cache_key, REFUSAL_TEXT, [])
+            await _set_cached_answer_keys(cache_keys, REFUSAL_TEXT, [])
             yield json.dumps({"type": "sources", "sources": []})
             yield json.dumps({"type": "delta", "text": REFUSAL_TEXT})
             yield json.dumps({"type": "done", "message_id": msg.id, "cached": False})
@@ -326,7 +375,7 @@ async def ask_stream_isolated(
         await db.commit()
         msg_id = msg.id
 
-    await _set_cached_answer(cache_key, answer, sources)
+    await _set_cached_answer_keys(cache_keys, answer, sources)
     yield json.dumps({"type": "done", "message_id": msg_id, "cached": False})
 
 
@@ -341,10 +390,9 @@ async def ask_stream(
     """兼容旧签名的流式问答入口；HTTP 路由请优先使用 ask_stream_isolated 避免长占连接。"""
     kb_id = await _require_owned_kb(db, user, conv.knowledge_base_id)
     history = await get_history(db, conv)
-    retrieval_query, cache_key = await resolve_query_and_cache_key(
+    cached, retrieval_query, cache_keys = await lookup_cache_or_resolve(
         kb_id, question, history, contextualizer=contextualizer
     )
-    cached = await _get_cached_answer(cache_key)
 
     if cached:
         await _save_message(db, conv.id, "user", question)
@@ -358,7 +406,7 @@ async def ask_stream(
     if not chunks:
         await _save_message(db, conv.id, "user", question)
         msg = await _save_message(db, conv.id, "assistant", REFUSAL_TEXT, [])
-        await _set_cached_answer(cache_key, REFUSAL_TEXT, [])
+        await _set_cached_answer_keys(cache_keys, REFUSAL_TEXT, [])
         yield json.dumps({"type": "sources", "sources": []})
         yield json.dumps({"type": "delta", "text": REFUSAL_TEXT})
         yield json.dumps({"type": "done", "message_id": msg.id, "cached": False})
@@ -382,7 +430,7 @@ async def ask_stream(
 
     answer = "".join(full_answer)
     msg = await _save_message(db, conv.id, "assistant", answer, sources)
-    await _set_cached_answer(cache_key, answer, sources)
+    await _set_cached_answer_keys(cache_keys, answer, sources)
     yield json.dumps({"type": "done", "message_id": msg.id, "cached": False})
 
 

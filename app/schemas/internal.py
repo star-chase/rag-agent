@@ -15,8 +15,9 @@ class HistoryTurn(BaseModel):
 
 
 class InternalIngestRequest(BaseModel):
-    """触发单篇文档摄入的可选参数。"""
+    """触发单篇文档摄入的参数：必须携带 user_id 校验文档所属知识库归属。"""
 
+    user_id: int = Field(gt=0)
     sync: bool | None = None
 
 
@@ -46,9 +47,10 @@ class InternalContextualizeResponse(BaseModel):
 
 
 class InternalRagAskRequest(BaseModel):
-    """纯计算 RAG 问答请求（检索 + 可选改写 + 精排 + LLM 生成，不写业务表）。"""
+    """纯计算 RAG 问答请求（检索 + 可选改写 + 精排 + LLM 生成，不写业务表）；必须校验 kb 归属。"""
 
     kb_id: int = Field(gt=0)
+    user_id: int = Field(gt=0)
     question: str = Field(min_length=1, max_length=4000)
     retrieval_query: str | None = Field(default=None, max_length=4000)
     history: list[HistoryTurn] = Field(default_factory=list)

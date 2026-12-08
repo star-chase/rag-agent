@@ -11,15 +11,17 @@ from __future__ import annotations
 
 import hmac
 import json
+import re
 
 from fastapi import APIRouter, Body, Depends, Header, HTTPException, Request, Response, status
 from fastapi.responses import StreamingResponse
 from loguru import logger
-from sqlalchemy import text
+from sqlalchemy import select, text
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.core.redis import get_redis
-from app.db.models import Document
+from app.db.models import Document, KnowledgeBase
 from app.db.session import AsyncSessionLocal
 from app.schemas.internal import (
     InternalContextualizeRequest,
@@ -51,8 +53,34 @@ def verify_internal_token(
         )
 
 
+_SAFE_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+
+
 def _request_id(request: Request) -> str:
-    return request.headers.get("X-Request-Id", "-")
+    raw = (request.headers.get("X-Request-Id") or "").strip()
+    return raw if _SAFE_REQUEST_ID_RE.match(raw) else "-"
+
+
+async def _require_owned_kb(db: AsyncSession, kb_id: int, user_id: int) -> int:
+    """内部接口纵深防御：再次校验知识库归属，越权与不存在统一返回 404。"""
+    owned = await db.scalar(
+        select(KnowledgeBase.id).where(KnowledgeBase.id == kb_id, KnowledgeBase.owner_id == user_id)
+    )
+    if owned is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="知识库不存在")
+    return int(owned)
+
+
+async def _require_owned_document(db: AsyncSession, doc_id: int, user_id: int) -> Document:
+    """内部接口纵深防御：通过知识库归属校验文档所有权，越权与不存在统一返回 404。"""
+    doc = await db.scalar(
+        select(Document)
+        .join(KnowledgeBase, KnowledgeBase.id == Document.knowledge_base_id)
+        .where(Document.id == doc_id, KnowledgeBase.owner_id == user_id)
+    )
+    if doc is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="文档不存在")
+    return doc
 
 
 @router.get("/health", response_model=InternalHealthResponse, dependencies=[Depends(verify_internal_token)])
@@ -97,16 +125,14 @@ async def internal_ingest_document(
     doc_id: int,
     request: Request,
     response: Response,
-    data: InternalIngestRequest | None = Body(default=None),
+    data: InternalIngestRequest = Body(...),
 ) -> InternalIngestResponse:
     """触发文档摄入：Java 完成对象存储与 Document 落库后调用本端点执行解析/分块/向量化。"""
     req_id = _request_id(request)
     async with AsyncSessionLocal() as db:
-        doc = await db.get(Document, doc_id)
-        if doc is None:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="文档不存在")
+        await _require_owned_document(db, doc_id, data.user_id)
 
-    run_sync = data.sync if (data is not None and data.sync is not None) else settings.celery_task_always_eager
+    run_sync = data.sync if data.sync is not None else settings.celery_task_always_eager
     if run_sync:
         logger.info("[req={}] internal sync ingest start doc_id={}", req_id, doc_id)
         try:
@@ -181,6 +207,7 @@ async def internal_rag_ask(
     history_dicts = [turn.model_dump() for turn in data.history]
 
     async with AsyncSessionLocal() as db:
+        await _require_owned_kb(db, data.kb_id, data.user_id)
         search_result = await rag_service.search_knowledge_base_with_meta(
             db,
             data.kb_id,
@@ -229,6 +256,10 @@ async def internal_rag_ask_stream(
     req_id = _request_id(request)
     retrieval_query = (data.retrieval_query or data.question).strip()
     history_dicts = [turn.model_dump() for turn in data.history]
+
+    # 进入 SSE 流前先做短会话知识库归属校验，越权直接返回 404
+    async with AsyncSessionLocal() as db:
+        await _require_owned_kb(db, data.kb_id, data.user_id)
 
     async def event_gen():
         async with AsyncSessionLocal() as db:

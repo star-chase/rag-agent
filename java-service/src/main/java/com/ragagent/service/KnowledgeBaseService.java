@@ -74,7 +74,11 @@ public class KnowledgeBaseService {
     public KnowledgeBaseOut update(Long kbId, Long ownerId, KnowledgeBaseUpdateRequest request) {
         KnowledgeBaseEntity kb = requireOwned(kbId, ownerId);
         if (request.name() != null) {
-            kb.setName(request.name().trim());
+            String trimmed = request.name().trim();
+            if (trimmed.isEmpty()) {
+                throw ApiException.badRequest("知识库名称不能为空");
+            }
+            kb.setName(trimmed);
         }
         if (request.description() != null) {
             kb.setDescription(request.description());

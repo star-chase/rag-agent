@@ -60,7 +60,9 @@ async def test_internal_ingest_and_rag_ask_pure_compute(
         headers=auth_headers,
     )
     assert kb_resp.status_code == 201
-    kb_id = kb_resp.json()["id"]
+    kb_data = kb_resp.json()
+    kb_id = kb_data["id"]
+    owner_id = kb_data["owner_id"]
 
     content = "# 请假制度\n\n员工入职满一年享有 5 天年假，需提前 3 个工作日在 OA 系统提交申请。".encode()
     storage_key = make_storage_key(kb_id, "leave.md")
@@ -80,7 +82,7 @@ async def test_internal_ingest_and_rag_ask_pure_compute(
     # 2. 调用内部摄入接口（同步模式）
     ingest_resp = await client.post(
         f"/internal/v1/ingest/documents/{doc.id}",
-        json={"sync": True},
+        json={"user_id": owner_id, "sync": True},
         headers=_internal_headers(),
     )
     assert ingest_resp.status_code == 200
@@ -96,7 +98,7 @@ async def test_internal_ingest_and_rag_ask_pure_compute(
     # 3. 非流式纯计算 RAG 问答
     ask_resp = await client.post(
         "/internal/v1/rag/ask",
-        json={"kb_id": kb_id, "question": "年假有几天？"},
+        json={"kb_id": kb_id, "user_id": owner_id, "question": "年假有几天？"},
         headers=_internal_headers(),
     )
     assert ask_resp.status_code == 200
@@ -109,7 +111,7 @@ async def test_internal_ingest_and_rag_ask_pure_compute(
     # 4. 流式纯计算 RAG 问答
     stream_resp = await client.post(
         "/internal/v1/rag/ask-stream",
-        json={"kb_id": kb_id, "question": "年假怎么申请？"},
+        json={"kb_id": kb_id, "user_id": owner_id, "question": "年假怎么申请？"},
         headers=_internal_headers(),
     )
     assert stream_resp.status_code == 200
@@ -128,6 +130,38 @@ async def test_internal_ingest_and_rag_ask_pure_compute(
     after_msg_count = await db_session.scalar(select(func.count(Message.id)))
     assert after_msg_count == before_msg_count
 
+    # 6. 纵深防御：跨租户 user_id 调用内部接口统一返回 404（不泄露存在性）
+    other_user_id = owner_id + 99999
+    assert (
+        await client.post(
+            f"/internal/v1/ingest/documents/{doc.id}",
+            json={"user_id": other_user_id, "sync": True},
+            headers=_internal_headers(),
+        )
+    ).status_code == 404
+    assert (
+        await client.post(
+            "/internal/v1/rag/ask",
+            json={"kb_id": kb_id, "user_id": other_user_id, "question": "年假有几天？"},
+            headers=_internal_headers(),
+        )
+    ).status_code == 404
+    assert (
+        await client.post(
+            "/internal/v1/rag/ask-stream",
+            json={"kb_id": kb_id, "user_id": other_user_id, "question": "年假有几天？"},
+            headers=_internal_headers(),
+        )
+    ).status_code == 404
+    # 缺少 user_id 直接 422 拦截
+    assert (
+        await client.post(
+            "/internal/v1/rag/ask",
+            json={"kb_id": kb_id, "question": "年假有几天？"},
+            headers=_internal_headers(),
+        )
+    ).status_code == 422
+
 
 @pytest.mark.asyncio
 async def test_internal_rag_refusal_on_empty_kb(
@@ -140,12 +174,14 @@ async def test_internal_rag_refusal_on_empty_kb(
         json={"name": "empty-internal-kb"},
         headers=auth_headers,
     )
-    kb_id = kb_resp.json()["id"]
+    kb_data = kb_resp.json()
+    kb_id = kb_data["id"]
+    owner_id = kb_data["owner_id"]
 
     # 非流式拒答
     ask_resp = await client.post(
         "/internal/v1/rag/ask",
-        json={"kb_id": kb_id, "question": "任何问题"},
+        json={"kb_id": kb_id, "user_id": owner_id, "question": "任何问题"},
         headers=_internal_headers(),
     )
     assert ask_resp.status_code == 200
@@ -157,7 +193,7 @@ async def test_internal_rag_refusal_on_empty_kb(
     # 流式拒答
     stream_resp = await client.post(
         "/internal/v1/rag/ask-stream",
-        json={"kb_id": kb_id, "question": "任何问题"},
+        json={"kb_id": kb_id, "user_id": owner_id, "question": "任何问题"},
         headers=_internal_headers(),
     )
     assert stream_resp.status_code == 200
@@ -203,7 +239,7 @@ async def test_internal_contextualize_endpoint(client: AsyncClient) -> None:
 async def test_internal_ingest_not_found(client: AsyncClient) -> None:
     resp = await client.post(
         "/internal/v1/ingest/documents/999999",
-        json={"sync": True},
+        json={"user_id": 1, "sync": True},
         headers=_internal_headers(),
     )
     assert resp.status_code == 404
@@ -219,9 +255,18 @@ async def test_verify_internal_token_fails_closed_when_empty(
     assert resp.status_code == 401
 
 
-def test_non_dev_requires_strong_internal_api_token() -> None:
-    dev_cfg = Settings(_env_file=None, env="dev", internal_api_token="rag-internal-dev-token")
-    assert dev_cfg.internal_api_token == "rag-internal-dev-token"
+def test_non_test_requires_strong_internal_api_token(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("TESTING", raising=False)
+    monkeypatch.delenv("INTERNAL_API_TOKEN", raising=False)
+
+    # N1: 即使 ENV=dev，配置旧默认令牌或弱令牌也直接被拒绝；空值在 HTTP 启动 require_strong_internal_api_token 时同样被拒绝
+    for bad_token in ("rag-internal-dev-token", "short-token-1234", "a" * 40):
+        with pytest.raises(ValidationError):
+            Settings(_env_file=None, env="dev", internal_api_token=bad_token)
+
+    dev_empty = Settings(_env_file=None, env="dev", internal_api_token="")
+    with pytest.raises(ValueError, match="INTERNAL_API_TOKEN"):
+        dev_empty.require_strong_internal_api_token()
 
     for bad_token in ("", "   ", "rag-internal-dev-token", "short-token-1234", "a" * 40):
         with pytest.raises(ValidationError):
@@ -232,18 +277,21 @@ def test_non_dev_requires_strong_internal_api_token() -> None:
         env="prod",
         internal_api_token="prod-internal-secret-9f8e7d6c5b4a3210",
     )
+    strong_cfg.require_strong_internal_api_token()
     assert strong_cfg.internal_api_token == "prod-internal-secret-9f8e7d6c5b4a3210"
 
 
 def test_default_jwt_secret_matches_java_and_env_example(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("JWT_SECRET", raising=False)
-    cfg = Settings(_env_file=None, env="dev")
+    cfg = Settings(_env_file=None, env="test")
     assert cfg.jwt_secret == DEFAULT_DEV_JWT_SECRET == "please-change-me-to-a-long-random-string"
 
 
-def test_docker_compose_does_not_publish_python_api_port() -> None:
+def test_docker_compose_requires_internal_token_and_does_not_publish_python_port() -> None:
     compose = (Path(__file__).resolve().parents[1] / "docker-compose.yml").read_text(encoding="utf-8")
     api_block = compose.split("\n  api:\n", 1)[1].split("\n  worker:\n", 1)[0]
     assert "expose:" in api_block
     assert '"8000"' in api_block
     assert "ports:" not in api_block
+    assert "${INTERNAL_API_TOKEN:?" in api_block
+    assert "rag-internal-dev-token" not in compose

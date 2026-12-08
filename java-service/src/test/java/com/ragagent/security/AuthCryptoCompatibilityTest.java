@@ -5,8 +5,12 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.ragagent.common.ApiException;
 import com.ragagent.config.RagProperties;
+import com.ragagent.storage.StorageService;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
+import org.springframework.mock.web.MockFilterChain;
+import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.mock.web.MockHttpServletResponse;
 
 class AuthCryptoCompatibilityTest {
 
@@ -48,22 +52,24 @@ class AuthCryptoCompatibilityTest {
     }
 
     @Test
-    void nonDevEnvironmentRequiresStrongInternalApiToken() {
-        RagProperties devProps = new RagProperties();
-        devProps.setEnv("dev");
-        devProps.validateSecurityConfig();
+    void nonTestEnvironmentsRequireStrongInternalApiToken() {
+        RagProperties testProps = new RagProperties();
+        testProps.setEnv("test");
+        testProps.validateSecurityConfig();
 
-        RagProperties prodDefault = new RagProperties();
-        prodDefault.setEnv("prod");
-        assertThatThrownBy(prodDefault::validateSecurityConfig)
+        // N1: 即便 ENV 仍是默认 dev（部署时漏改 ENV=prod），也必须配置强随机 token，禁止空值或旧默认令牌
+        RagProperties devEmpty = new RagProperties();
+        devEmpty.setEnv("dev");
+        assertThatThrownBy(devEmpty::validateSecurityConfig)
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("INTERNAL_API_TOKEN");
 
-        RagProperties prodEmpty = new RagProperties();
-        prodEmpty.setEnv("prod");
-        prodEmpty.getAi().setInternalToken("   ");
-        assertThatThrownBy(prodEmpty::validateSecurityConfig)
-                .isInstanceOf(IllegalStateException.class);
+        RagProperties devPublicDefault = new RagProperties();
+        devPublicDefault.setEnv("dev");
+        devPublicDefault.getAi().setInternalToken("rag-internal-dev-token");
+        assertThatThrownBy(devPublicDefault::validateSecurityConfig)
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("INTERNAL_API_TOKEN");
 
         RagProperties prodShort = new RagProperties();
         prodShort.setEnv("staging");
@@ -77,9 +83,27 @@ class AuthCryptoCompatibilityTest {
         assertThatThrownBy(prodLowEntropy::validateSecurityConfig)
                 .isInstanceOf(IllegalStateException.class);
 
+        RagProperties devStrong = new RagProperties();
+        devStrong.setEnv("dev");
+        devStrong.getAi().setInternalToken("dev-strong-internal-secret-9f8e7d6c5b4a");
+        devStrong.validateSecurityConfig();
+
         RagProperties prodStrong = new RagProperties();
         prodStrong.setEnv("prod");
         prodStrong.getAi().setInternalToken("prod-internal-secret-9f8e7d6c5b4a3210");
         prodStrong.validateSecurityConfig();
+    }
+
+    @Test
+    void requestIdFilterSanitizesUntrustedHeaderAndStorageKeyStripsTraversal() throws Exception {
+        RequestIdFilter filter = new RequestIdFilter();
+        MockHttpServletRequest badReq = new MockHttpServletRequest();
+        badReq.addHeader(RequestIdFilter.HEADER_NAME, "bad\r\nInjected: 1");
+        MockHttpServletResponse badRes = new MockHttpServletResponse();
+        filter.doFilter(badReq, badRes, new MockFilterChain());
+        assertThat(badRes.getHeader(RequestIdFilter.HEADER_NAME)).matches("^[a-f0-9]{16}$");
+
+        String key = StorageService.makeStorageKey(9L, "../../etc/passwd\r\n.txt");
+        assertThat(key).startsWith("kb/9/").doesNotContain("..").doesNotContain("\r").doesNotContain("\n");
     }
 }

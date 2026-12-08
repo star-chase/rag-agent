@@ -33,7 +33,12 @@ public interface StorageService {
     }
 
     static String makeStorageKey(Long kbId, String filename) {
-        String safeName = (filename == null || filename.isBlank()) ? "unnamed" : filename.replace("\\", "_").replace("/", "_");
+        String safeName = (filename == null || filename.isBlank())
+                ? "unnamed"
+                : filename.replace("\\", "_")
+                        .replace("/", "_")
+                        .replace("..", "_")
+                        .replaceAll("[\\r\\n\\t\\x00]", "_");
         String uuid = UUID.randomUUID().toString().replace("-", "");
         return "kb/" + kbId + "/" + uuid + "/" + safeName;
     }

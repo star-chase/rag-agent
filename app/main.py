@@ -13,7 +13,8 @@ from app.core.redis import close_redis
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # 启动：可在此初始化连接池 / 预热
+    # 启动：强制校验内部通信令牌强度（非 test 环境下无论 ENV 是否为 dev 均必填强随机串）
+    settings.require_strong_internal_api_token()
     yield
     # 关闭：释放资源
     await close_redis()

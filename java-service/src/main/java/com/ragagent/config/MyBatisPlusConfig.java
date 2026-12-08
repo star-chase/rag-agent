@@ -22,7 +22,9 @@ public class MyBatisPlusConfig {
 
             @Override
             public void updateFill(MetaObject metaObject) {
-                strictUpdateFill(metaObject, "updatedAt", OffsetDateTime.class, OffsetDateTime.now(ZoneOffset.UTC));
+                // strictUpdateFill 仅在字段为 null 时生效，已从 DB 查出的实体 updatedAt 非空会被跳过；
+                // 这里直接覆盖赋值，确保每次 updateById 都刷新 updated_at。
+                setFieldValByName("updatedAt", OffsetDateTime.now(ZoneOffset.UTC), metaObject);
             }
         };
     }

@@ -10,10 +10,10 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 public class RagProperties {
 
     public static final String DEFAULT_DEV_JWT_SECRET = "please-change-me-to-a-long-random-string";
-    public static final String DEFAULT_DEV_INTERNAL_TOKEN = "rag-internal-dev-token";
+    public static final String FORBIDDEN_DEV_INTERNAL_TOKEN = "rag-internal-dev-token";
     public static final int MIN_INTERNAL_TOKEN_LENGTH = 32;
     public static final int MIN_INTERNAL_TOKEN_UNIQUE_CHARS = 8;
-    private static final Set<String> DEV_ENVS = Set.of("dev", "development", "local", "test");
+    private static final Set<String> TEST_ENVS = Set.of("test");
 
     private String env = "dev";
     private String apiV1Prefix = "/api/v1";
@@ -28,19 +28,20 @@ public class RagProperties {
     @PostConstruct
     public void validateSecurityConfig() {
         String envName = env == null ? "" : env.trim().toLowerCase(Locale.ROOT);
-        if (DEV_ENVS.contains(envName)) {
+        if (TEST_ENVS.contains(envName)) {
             return;
         }
         String token = (ai != null && ai.getInternalToken() != null) ? ai.getInternalToken().trim() : "";
         long distinctChars = token.chars().distinct().count();
         if (token.isEmpty()
-                || DEFAULT_DEV_INTERNAL_TOKEN.equalsIgnoreCase(token)
+                || FORBIDDEN_DEV_INTERNAL_TOKEN.equalsIgnoreCase(token)
                 || token.length() < MIN_INTERNAL_TOKEN_LENGTH
                 || distinctChars < MIN_INTERNAL_TOKEN_UNIQUE_CHARS) {
             throw new IllegalStateException(
-                    "非开发环境（ENV=" + env + "）必须配置足够强的 INTERNAL_API_TOKEN"
-                            + "（不可为空或默认开发令牌，长度至少 " + MIN_INTERNAL_TOKEN_LENGTH
-                            + " 字符且包含至少 " + MIN_INTERNAL_TOKEN_UNIQUE_CHARS + " 个不同字符）"
+                    "必须配置足够强的 INTERNAL_API_TOKEN（ENV=" + env
+                            + "，不可为空或已知弱默认值，长度至少 " + MIN_INTERNAL_TOKEN_LENGTH
+                            + " 字符且包含至少 " + MIN_INTERNAL_TOKEN_UNIQUE_CHARS
+                            + " 个不同字符；可用 openssl rand -hex 32 生成）"
             );
         }
     }
@@ -140,7 +141,7 @@ public class RagProperties {
 
     public static class Ai {
         private String baseUrl = "http://127.0.0.1:8000";
-        private String internalToken = DEFAULT_DEV_INTERNAL_TOKEN;
+        private String internalToken = "";
         private int connectTimeoutSeconds = 10;
         private int readTimeoutSeconds = 120;
         private int streamTimeoutSeconds = 180;

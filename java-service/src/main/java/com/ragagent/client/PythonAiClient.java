@@ -64,13 +64,13 @@ public class PythonAiClient {
                 .body(InternalHealthResponse.class);
     }
 
-    public IngestResponse triggerIngest(Long documentId, Boolean sync) {
+    public IngestResponse triggerIngest(Long documentId, Long userId, Boolean sync) {
         try {
             return restClient.post()
                     .uri("/internal/v1/ingest/documents/{docId}", documentId)
                     .contentType(MediaType.APPLICATION_JSON)
                     .headers(this::applyInternalHeaders)
-                    .body(new IngestRequest(sync))
+                    .body(new IngestRequest(userId, sync))
                     .retrieve()
                     .body(IngestResponse.class);
         } catch (RestClientException ex) {
@@ -165,6 +165,10 @@ public class PythonAiClient {
                 String mcpVersion = ex.getResponseHeaders().getFirst("MCP-Protocol-Version");
                 if (mcpVersion != null) {
                     filtered.set("MCP-Protocol-Version", mcpVersion);
+                }
+                String wwwAuth = ex.getResponseHeaders().getFirst(HttpHeaders.WWW_AUTHENTICATE);
+                if (wwwAuth != null) {
+                    filtered.set(HttpHeaders.WWW_AUTHENTICATE, wwwAuth);
                 }
             }
             return ResponseEntity.status(ex.getStatusCode()).headers(filtered).body(ex.getResponseBodyAsByteArray());

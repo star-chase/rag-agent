@@ -6,7 +6,8 @@ import org.springframework.stereotype.Service;
 @Service
 public class PasswordService {
 
-    private final BCryptPasswordEncoder encoder = new BCryptPasswordEncoder(12);
+    private final BCryptPasswordEncoder encoder =
+            new BCryptPasswordEncoder(BCryptPasswordEncoder.BCryptVersion.$2B, 12);
 
     public String hash(String plainPassword) {
         return encoder.encode(plainPassword);

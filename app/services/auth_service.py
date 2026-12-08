@@ -1,6 +1,7 @@
 """认证业务逻辑：注册 / 登录 / 令牌。"""
 from fastapi import HTTPException, status
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.security import create_access_token, hash_password, verify_password
@@ -14,7 +15,11 @@ async def register(db: AsyncSession, data: UserCreate) -> UserOut:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="邮箱已被注册")
     user = User(email=data.email, hashed_password=hash_password(data.password), name=data.name)
     db.add(user)
-    await db.flush()
+    try:
+        await db.flush()
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="邮箱已被注册") from None
     return UserOut.model_validate(user)
 
 

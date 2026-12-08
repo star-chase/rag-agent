@@ -65,6 +65,10 @@ public class DocumentService {
                 : file.getOriginalFilename();
         String fileType = StorageService.guessFileType(filename);
 
+        if (file.getSize() > MAX_UPLOAD_SIZE) {
+            throw ApiException.payloadTooLarge("文件超过 10MB 限制");
+        }
+
         byte[] data;
         try {
             data = file.getBytes();
@@ -81,25 +85,32 @@ public class DocumentService {
         String storageKey = StorageService.makeStorageKey(kb.getId(), filename);
         storageService.upload(storageKey, data, file.getContentType());
 
-        // 短事务先落库并提交，确保下游 Python / Celery Worker 立即可见该文档记录
-        DocumentEntity doc = transactionTemplate.execute(status -> {
-            DocumentEntity entity = new DocumentEntity();
-            entity.setKnowledgeBaseId(kb.getId());
-            entity.setFilename(filename);
-            entity.setStorageKey(storageKey);
-            entity.setFileType(fileType);
-            entity.setFileSize(data.length);
-            entity.setStatus(DocumentEntity.STATUS_PENDING);
-            entity.setChunkCount(0);
-            documentMapper.insert(entity);
-            return entity;
-        });
-        if (doc == null || doc.getId() == null) {
-            throw new IllegalStateException("创建文档记录失败");
+        // 短事务先落库并提交，确保下游 Python / Celery Worker 立即可见该文档记录；
+        // 若 DB 落库或提交失败，立即清理已写入对象存储的文件，防止留下孤儿文件。
+        DocumentEntity doc;
+        try {
+            doc = transactionTemplate.execute(status -> {
+                DocumentEntity entity = new DocumentEntity();
+                entity.setKnowledgeBaseId(kb.getId());
+                entity.setFilename(filename);
+                entity.setStorageKey(storageKey);
+                entity.setFileType(fileType);
+                entity.setFileSize(data.length);
+                entity.setStatus(DocumentEntity.STATUS_PENDING);
+                entity.setChunkCount(0);
+                documentMapper.insert(entity);
+                return entity;
+            });
+            if (doc == null || doc.getId() == null) {
+                throw new IllegalStateException("创建文档记录失败");
+            }
+        } catch (RuntimeException ex) {
+            deleteStorageQuietly(storageKey);
+            throw ex;
         }
 
         try {
-            IngestResponse ingestResp = pythonAiClient.triggerIngest(doc.getId(), null);
+            IngestResponse ingestResp = pythonAiClient.triggerIngest(doc.getId(), ownerId, null);
             if (ingestResp != null && "sync".equalsIgnoreCase(ingestResp.mode())) {
                 DocumentEntity refreshed = documentMapper.selectById(doc.getId());
                 if (refreshed != null) {

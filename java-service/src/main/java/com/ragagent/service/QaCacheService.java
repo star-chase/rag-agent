@@ -80,6 +80,13 @@ public class QaCacheService {
     public record CachedAnswer(String answer, List<Map<String, Object>> sources) {
     }
 
+    public record CacheLookupResult(
+            Optional<CachedAnswer> cachedAnswer,
+            String retrievalQuery,
+            List<String> cacheKeysToWrite
+    ) {
+    }
+
     public boolean isContextDependentFollowup(String question) {
         if (question == null) {
             return false;
@@ -103,14 +110,44 @@ public class QaCacheService {
         ContextualizeResponse ctx = pythonAiClient.contextualize(question, history);
         if (ctx != null && ctx.standaloneQuery() != null && !ctx.standaloneQuery().isBlank()) {
             String standalone = ctx.standaloneQuery().trim();
-            return new ResolvedQuery(standalone, "qa:" + kbId + ":ctx:" + md5Hex(standalone.toLowerCase(Locale.ROOT)));
+            return new ResolvedQuery(standalone, contextualizedKey(kbId, standalone));
         }
 
-        String fp = historyFingerprint(history);
-        return new ResolvedQuery(
-                question,
-                "qa:" + kbId + ":hist:" + fp + ":" + md5Hex(question.trim().toLowerCase(Locale.ROOT))
-        );
+        return new ResolvedQuery(question, historyFallbackKey(kbId, question, history));
+    }
+
+    /**
+     * 先查缓存再按需调用 contextualize：
+     * - 单轮/自包含问题：直接查 singleTurnKey，零 RPC；
+     * - 多轮依赖上文追问：先用纯本地计算的 historyFallbackKey 查缓存，命中即跳过 Python contextualize（省去一次 RPC 与 LLM 调用）；
+     * - 本地未命中时才做指代消解并查 contextualizedKey，命中则顺带回填 historyFallbackKey，未命中则返回双键供写入后统一失效。
+     */
+    public CacheLookupResult lookupOrResolve(Long kbId, String question, List<HistoryTurn> history) {
+        if (history == null || history.isEmpty() || !isContextDependentFollowup(question)) {
+            String key = singleTurnKey(kbId, question);
+            return new CacheLookupResult(get(key), question, List.of(key));
+        }
+
+        String histKey = historyFallbackKey(kbId, question, history);
+        Optional<CachedAnswer> histHit = get(histKey);
+        if (histHit.isPresent()) {
+            return new CacheLookupResult(histHit, question, List.of(histKey));
+        }
+
+        ContextualizeResponse ctx = pythonAiClient.contextualize(question, history);
+        if (ctx != null && ctx.standaloneQuery() != null && !ctx.standaloneQuery().isBlank()) {
+            String standalone = ctx.standaloneQuery().trim();
+            String ctxKey = contextualizedKey(kbId, standalone);
+            Optional<CachedAnswer> ctxHit = get(ctxKey);
+            if (ctxHit.isPresent()) {
+                CachedAnswer hit = ctxHit.get();
+                set(histKey, hit.answer(), hit.sources());
+                return new CacheLookupResult(ctxHit, standalone, List.of(ctxKey, histKey));
+            }
+            return new CacheLookupResult(Optional.empty(), standalone, List.of(ctxKey, histKey));
+        }
+
+        return new CacheLookupResult(Optional.empty(), question, List.of(histKey));
     }
 
     public Optional<CachedAnswer> get(String cacheKey) {
@@ -137,6 +174,17 @@ public class QaCacheService {
             redisTemplate.opsForValue().set(cacheKey, objectMapper.writeValueAsString(payload), cacheTtl);
         } catch (Exception ex) {
             log.debug("QA cache write skipped for key {}: {}", cacheKey, ex.getMessage());
+        }
+    }
+
+    public void setAll(List<String> cacheKeys, String answer, List<Map<String, Object>> sources) {
+        if (cacheKeys == null) {
+            return;
+        }
+        for (String key : cacheKeys) {
+            if (key != null && !key.isBlank()) {
+                set(key, answer, sources);
+            }
         }
     }
 
@@ -169,6 +217,15 @@ public class QaCacheService {
 
     public String singleTurnKey(Long kbId, String question) {
         return "qa:" + kbId + ":" + md5Hex(question.trim().toLowerCase(Locale.ROOT));
+    }
+
+    public String contextualizedKey(Long kbId, String standaloneQuery) {
+        return "qa:" + kbId + ":ctx:" + md5Hex(standaloneQuery.trim().toLowerCase(Locale.ROOT));
+    }
+
+    public String historyFallbackKey(Long kbId, String question, List<HistoryTurn> history) {
+        String fp = historyFingerprint(history);
+        return "qa:" + kbId + ":hist:" + fp + ":" + md5Hex(question.trim().toLowerCase(Locale.ROOT));
     }
 
     public String historyFingerprint(List<HistoryTurn> history) {

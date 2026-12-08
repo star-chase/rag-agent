@@ -15,6 +15,7 @@ public final class InternalAiDtos {
     }
 
     public record IngestRequest(
+            Long userId,
             Boolean sync
     ) {
     }
@@ -43,6 +44,7 @@ public final class InternalAiDtos {
 
     public record RagAskRequest(
             Long kbId,
+            Long userId,
             String question,
             String retrievalQuery,
             List<HistoryTurn> history,

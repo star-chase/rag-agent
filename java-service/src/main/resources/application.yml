@@ -55,7 +55,7 @@ rag:
     expire-minutes: ${JWT_EXPIRE_MINUTES:${ACCESS_TOKEN_EXPIRE_MINUTES:1440}}
   ai:
     base-url: ${RAG_AI_BASE_URL:http://127.0.0.1:8000}
-    internal-token: ${INTERNAL_API_TOKEN:rag-internal-dev-token}
+    internal-token: ${INTERNAL_API_TOKEN:}
     connect-timeout-seconds: 10
     read-timeout-seconds: 120
     stream-timeout-seconds: 180

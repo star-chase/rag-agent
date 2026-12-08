@@ -358,3 +358,118 @@ async def test_delete_kb_runs_side_effects_only_after_commit(monkeypatch):
     assert len(fake_db.deleted) == 1
     assert deleted_keys == []
     assert invalidated_kbs == []
+
+
+async def test_upload_document_cleans_up_orphan_file_when_commit_fails(monkeypatch):
+    """S2: 上传文档写库/提交失败时，必须清理已写入对象存储的文件，不留孤儿文件。"""
+    import io
+
+    import pytest
+    from fastapi import UploadFile
+
+    from app.api.routes import documents as doc_routes
+    from app.db.models import KnowledgeBase
+
+    uploaded_keys: list[str] = []
+    deleted_keys: list[str] = []
+
+    class FakeStorage:
+        async def upload(self, key: str, data: bytes, content_type: str | None = None) -> None:
+            uploaded_keys.append(key)
+
+        async def delete(self, key: str) -> None:
+            deleted_keys.append(key)
+
+    class FailingCommitSession:
+        def __init__(self) -> None:
+            self.rolled_back = False
+
+        def add(self, _obj) -> None:
+            pass
+
+        async def flush(self) -> None:
+            pass
+
+        async def commit(self) -> None:
+            raise RuntimeError("simulated upload commit failure")
+
+        async def rollback(self) -> None:
+            self.rolled_back = True
+
+    monkeypatch.setattr(doc_routes, "get_storage", lambda: FakeStorage())
+    fake_kb = KnowledgeBase(id=77, name="s2-kb", owner_id=1)
+    fake_db = FailingCommitSession()
+    upload = UploadFile(filename="orphan.md", file=io.BytesIO(b"# orphan"))
+
+    with pytest.raises(RuntimeError, match="simulated upload commit failure"):
+        await doc_routes.upload_document(kb_id=77, file=upload, kb=fake_kb, db=fake_db)
+
+    assert fake_db.rolled_back is True
+    assert len(uploaded_keys) == 1
+    assert deleted_keys == uploaded_keys
+
+
+async def test_lookup_cache_or_resolve_skips_contextualize_on_hist_cache_hit(monkeypatch):
+    """S6: 同上下文追问命中本地 hist 缓存时，直接返回缓存结果，不再调用 contextualize LLM。"""
+    store: dict[str, dict] = {}
+
+    async def fake_get(key: str):
+        return store.get(key)
+
+    async def fake_set(key: str, answer: str, sources: list[dict], ttl: int = 3600):
+        store[key] = {"answer": answer, "sources": sources}
+
+    monkeypatch.setattr(chat_service, "_get_cached_answer", fake_get)
+    monkeypatch.setattr(chat_service, "_set_cached_answer", fake_set)
+
+    calls = 0
+
+    async def spy_contextualizer(_q: str, _history: list[dict]) -> str | None:
+        nonlocal calls
+        calls += 1
+        return "年假怎么申请？"
+
+    history = [
+        {"role": "user", "content": "年假有几天？"},
+        {"role": "assistant", "content": "入职满一年有 5 天年假。"},
+    ]
+    # 首次未命中：调用一次 contextualizer，返回 ctx + hist 双键
+    cached1, query1, keys1 = await chat_service.lookup_cache_or_resolve(
+        7, "那怎么申请？", history, contextualizer=spy_contextualizer
+    )
+    assert cached1 is None
+    assert query1 == "年假怎么申请？"
+    assert calls == 1
+    await chat_service._set_cached_answer_keys(keys1, "提前 3 天在 OA 申请。", [])
+
+    # 第二次相同追问与历史：直接命中 hist 缓存，contextualizer 调用次数保持为 1
+    cached2, _query2, _keys2 = await chat_service.lookup_cache_or_resolve(
+        7, "那怎么申请？", history, contextualizer=spy_contextualizer
+    )
+    assert cached2 is not None
+    assert cached2["answer"] == "提前 3 天在 OA 申请。"
+    assert calls == 1
+
+
+async def test_get_history_returns_only_latest_ten_in_chronological_order(client, auth_headers, db_session):
+    """S8: get_history 仅通过 SQL ORDER BY id DESC LIMIT 10 返回最近 10 条并按时间正序排列。"""
+    from app.db.models import Conversation
+
+    kb_id = (
+        await client.post("/api/v1/knowledge-bases", json={"name": "s8-hist-kb"}, headers=auth_headers)
+    ).json()["id"]
+    conv_id = (
+        await client.post("/api/v1/conversations", json={"knowledge_base_id": kb_id}, headers=auth_headers)
+    ).json()["id"]
+
+    conv = await db_session.get(Conversation, conv_id)
+    assert conv is not None
+    for i in range(1, 16):
+        db_session.add(
+            Message(conversation_id=conv_id, role="user" if i % 2 else "assistant", content=f"msg-{i}")
+        )
+    await db_session.commit()
+
+    history = await chat_service.get_history(db_session, conv)
+    assert len(history) == 10
+    assert [h["content"] for h in history] == [f"msg-{i}" for i in range(6, 16)]

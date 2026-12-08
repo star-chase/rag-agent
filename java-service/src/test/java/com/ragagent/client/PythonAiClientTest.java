@@ -83,7 +83,7 @@ class PythonAiClientTest {
                         """));
 
         MDC.put(RequestIdFilter.MDC_KEY, "req-abc-1");
-        IngestResponse ingest = client.triggerIngest(12L, true);
+        IngestResponse ingest = client.triggerIngest(12L, 7L, true);
         assertThat(ingest.documentId()).isEqualTo(12L);
         assertThat(ingest.status()).isEqualTo("ready");
         assertThat(ingest.chunkCount()).isEqualTo(4);
@@ -92,11 +92,15 @@ class PythonAiClientTest {
         assertThat(req1.getPath()).isEqualTo("/internal/v1/ingest/documents/12");
         assertThat(req1.getHeader("X-Internal-Token")).isEqualTo("secret-token-xyz");
         assertThat(req1.getHeader("X-Request-Id")).isEqualTo("req-abc-1");
+        assertThat(req1.getBody().readUtf8()).contains("\"user_id\":7");
 
-        RagAskResponse askResp = client.ask(new RagAskRequest(3L, "年假几天", "年假几天", List.of(), null));
+        RagAskResponse askResp = client.ask(new RagAskRequest(3L, 7L, "年假几天", "年假几天", List.of(), null));
         assertThat(askResp.answer()).contains("年假 5 天");
         assertThat(askResp.sources()).hasSize(1);
         assertThat(askResp.refused()).isFalse();
+
+        RecordedRequest req2 = server.takeRequest();
+        assertThat(req2.getBody().readUtf8()).contains("\"user_id\":7");
     }
 
     @Test
@@ -116,7 +120,7 @@ class PythonAiClientTest {
                 .setBody(sseBody));
 
         List<ServerSentEvent<String>> events = client
-                .askStream(new RagAskRequest(1L, "几点上班", "几点上班", List.of(), null))
+                .askStream(new RagAskRequest(1L, 7L, "几点上班", "几点上班", List.of(), null))
                 .collectList()
                 .block();
 

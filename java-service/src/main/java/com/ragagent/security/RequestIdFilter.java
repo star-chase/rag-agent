@@ -6,6 +6,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.util.UUID;
+import java.util.regex.Pattern;
 import org.slf4j.MDC;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
@@ -18,6 +19,7 @@ public class RequestIdFilter extends OncePerRequestFilter {
 
     public static final String HEADER_NAME = "X-Request-Id";
     public static final String MDC_KEY = "request_id";
+    private static final Pattern SAFE_REQUEST_ID = Pattern.compile("^[A-Za-z0-9._-]{1,64}$");
 
     @Override
     protected void doFilterInternal(
@@ -25,12 +27,10 @@ public class RequestIdFilter extends OncePerRequestFilter {
             HttpServletResponse response,
             FilterChain filterChain
     ) throws ServletException, IOException {
-        String requestId = request.getHeader(HEADER_NAME);
-        if (requestId == null || requestId.isBlank()) {
-            requestId = UUID.randomUUID().toString().replace("-", "").substring(0, 16);
-        } else {
-            requestId = requestId.trim();
-        }
+        String raw = request.getHeader(HEADER_NAME);
+        String requestId = (raw != null && SAFE_REQUEST_ID.matcher(raw.trim()).matches())
+                ? raw.trim()
+                : UUID.randomUUID().toString().replace("-", "").substring(0, 16);
         MDC.put(MDC_KEY, requestId);
         response.setHeader(HEADER_NAME, requestId);
         try {

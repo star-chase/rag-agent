@@ -9,6 +9,7 @@ import com.ragagent.entity.UserEntity;
 import com.ragagent.mapper.UserMapper;
 import com.ragagent.security.JwtService;
 import com.ragagent.security.PasswordService;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -39,7 +40,11 @@ public class AuthService {
         user.setHashedPassword(passwordService.hash(request.password()));
         user.setName(request.name().trim());
         user.setIsActive(true);
-        userMapper.insert(user);
+        try {
+            userMapper.insert(user);
+        } catch (DataIntegrityViolationException ex) {
+            throw ApiException.conflict("邮箱已被注册");
+        }
         return UserOut.from(user);
     }
 

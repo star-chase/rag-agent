@@ -1,12 +1,14 @@
 """应用配置：基于 pydantic-settings，从环境变量 / .env 读取。"""
+import os
 from functools import lru_cache
 
 from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 DEV_ENVS = frozenset({"dev", "development", "local", "test"})
+TEST_ENVS = frozenset({"test"})
 DEFAULT_DEV_JWT_SECRET = "please-change-me-to-a-long-random-string"
-DEFAULT_DEV_INTERNAL_TOKEN = "rag-internal-dev-token"
+FORBIDDEN_INTERNAL_TOKENS = frozenset({"rag-internal-dev-token"})
 MIN_INTERNAL_TOKEN_LENGTH = 32
 MIN_INTERNAL_TOKEN_UNIQUE_CHARS = 8
 
@@ -89,26 +91,38 @@ class Settings(BaseSettings):
     # 限流
     rate_limit_per_minute: int = 30
 
-    # 内部服务鉴权（Java 业务层 -> Python AI 层 X-Internal-Token）
-    internal_api_token: str = DEFAULT_DEV_INTERNAL_TOKEN
+    # 内部服务鉴权（Java 业务层 -> Python AI 层 X-Internal-Token，无公开默认值，服务启动必填强随机串）
+    internal_api_token: str = ""
 
-    @model_validator(mode="after")
-    def validate_internal_api_token(self) -> "Settings":
+    def is_test_mode(self) -> bool:
         env_name = (self.env or "").strip().lower()
-        if env_name in DEV_ENVS:
-            return self
+        return env_name in TEST_ENVS or os.environ.get("TESTING") == "1"
+
+    def require_strong_internal_api_token(self) -> None:
+        if self.is_test_mode():
+            return
         token = (self.internal_api_token or "").strip()
         if (
             not token
-            or token.lower() == DEFAULT_DEV_INTERNAL_TOKEN
+            or token.lower() in FORBIDDEN_INTERNAL_TOKENS
             or len(token) < MIN_INTERNAL_TOKEN_LENGTH
             or len(set(token)) < MIN_INTERNAL_TOKEN_UNIQUE_CHARS
         ):
             raise ValueError(
-                f"非开发环境（ENV={self.env!r}）必须配置足够强的 INTERNAL_API_TOKEN"
-                f"（不可为空或默认开发令牌，长度至少 {MIN_INTERNAL_TOKEN_LENGTH} 字符且包含至少"
-                f" {MIN_INTERNAL_TOKEN_UNIQUE_CHARS} 个不同字符）"
+                f"必须配置足够强的 INTERNAL_API_TOKEN（ENV={self.env!r}，"
+                f"不可为空或已知弱默认值，长度至少 {MIN_INTERNAL_TOKEN_LENGTH} 字符且包含至少"
+                f" {MIN_INTERNAL_TOKEN_UNIQUE_CHARS} 个不同字符；可用 openssl rand -hex 32 生成）"
             )
+
+    @model_validator(mode="after")
+    def validate_internal_api_token(self) -> "Settings":
+        if self.is_test_mode():
+            return self
+        env_name = (self.env or "").strip().lower()
+        token = (self.internal_api_token or "").strip()
+        # 非 dev 环境始终必填；dev 环境下只要配置了非空值也立即校验强度，禁止使用旧公开默认令牌
+        if env_name not in DEV_ENVS or token:
+            self.require_strong_internal_api_token()
         return self
 
 

@@ -18,9 +18,10 @@ import com.ragagent.entity.MessageEntity;
 import com.ragagent.entity.UserEntity;
 import com.ragagent.mapper.ConversationMapper;
 import com.ragagent.mapper.MessageMapper;
+import com.ragagent.service.QaCacheService.CacheLookupResult;
 import com.ragagent.service.QaCacheService.CachedAnswer;
-import com.ragagent.service.QaCacheService.ResolvedQuery;
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -47,6 +48,7 @@ import reactor.core.scheduler.Schedulers;
 public class ChatService {
 
     private static final Logger log = LoggerFactory.getLogger(ChatService.class);
+    private static final int HISTORY_LIMIT = 10;
     private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<>() {};
     private static final TypeReference<List<Map<String, Object>>> LIST_MAP_TYPE = new TypeReference<>() {};
 
@@ -129,11 +131,11 @@ public class ChatService {
     public AskResponse ask(UserEntity user, Long convId, String question) {
         rateLimitService.checkRateLimit(user.getId());
 
-        // 短事务：校验会话与知识库归属 + 读取最近 10 条历史
+        // 短事务：校验会话与知识库归属 + 仅读取最近 10 条历史
         PreparedAsk prepared = prepareAskContext(user.getId(), convId);
-        ResolvedQuery resolved = qaCacheService.resolveQueryAndCacheKey(prepared.kbId(), question, prepared.history());
+        CacheLookupResult lookup = qaCacheService.lookupOrResolve(prepared.kbId(), question, prepared.history());
 
-        Optional<CachedAnswer> cachedOpt = qaCacheService.get(resolved.cacheKey());
+        Optional<CachedAnswer> cachedOpt = lookup.cachedAnswer();
         if (cachedOpt.isPresent()) {
             CachedAnswer cached = cachedOpt.get();
             transactionTemplate.executeWithoutResult(status -> {
@@ -146,8 +148,9 @@ public class ChatService {
         // 调用 Python AI 服务（此阶段不持有任何 DB 连接）
         RagAskResponse aiResp = pythonAiClient.ask(new RagAskRequest(
                 prepared.kbId(),
+                user.getId(),
                 question,
-                resolved.retrievalQuery(),
+                lookup.retrievalQuery(),
                 prepared.history(),
                 null
         ));
@@ -158,21 +161,21 @@ public class ChatService {
             saveMessage(prepared.convId(), "user", question, null);
             saveMessage(prepared.convId(), "assistant", aiResp.answer(), sources);
         });
-        qaCacheService.set(resolved.cacheKey(), aiResp.answer(), sources);
+        qaCacheService.setAll(lookup.cacheKeysToWrite(), aiResp.answer(), sources);
         return new AskResponse(aiResp.answer(), sources, false);
     }
 
     public SseEmitter askStream(UserEntity user, Long convId, String question) {
         rateLimitService.checkRateLimit(user.getId());
 
-        // 段 1 前置短事务：校验会话与知识库归属 + 读取历史
+        // 段 1 前置短事务：校验会话与知识库归属 + 仅读取最近 10 条历史
         PreparedAsk prepared = prepareAskContext(user.getId(), convId);
-        ResolvedQuery resolved = qaCacheService.resolveQueryAndCacheKey(prepared.kbId(), question, prepared.history());
+        CacheLookupResult lookup = qaCacheService.lookupOrResolve(prepared.kbId(), question, prepared.history());
 
         SseEmitter emitter = createEmitter();
 
         // 命中热点缓存：短事务落库后直接下发三段 SSE，无需请求 Python 模型层
-        Optional<CachedAnswer> cachedOpt = qaCacheService.get(resolved.cacheKey());
+        Optional<CachedAnswer> cachedOpt = lookup.cachedAnswer();
         if (cachedOpt.isPresent()) {
             CachedAnswer cached = cachedOpt.get();
             Long msgId = transactionTemplate.execute(status -> {
@@ -180,14 +183,17 @@ public class ChatService {
                 MessageEntity assistant = saveMessage(prepared.convId(), "assistant", cached.answer(), cached.sources());
                 return assistant.getId();
             });
-            sendSseQuietly(emitter, Map.of("type", "sources", "sources", cached.sources()));
-            sendSseQuietly(emitter, Map.of("type", "delta", "text", cached.answer()));
-            Map<String, Object> done = new LinkedHashMap<>();
-            done.put("type", "done");
-            done.put("message_id", msgId);
-            done.put("cached", true);
-            sendSseQuietly(emitter, done);
-            emitter.complete();
+            try {
+                sendSseQuietly(emitter, Map.of("type", "sources", "sources", cached.sources()));
+                sendSseQuietly(emitter, Map.of("type", "delta", "text", cached.answer()));
+                Map<String, Object> done = new LinkedHashMap<>();
+                done.put("type", "done");
+                done.put("message_id", msgId);
+                done.put("cached", true);
+                sendSseQuietly(emitter, done);
+            } finally {
+                completeQuietly(emitter);
+            }
             return emitter;
         }
 
@@ -214,8 +220,9 @@ public class ChatService {
 
         RagAskRequest aiRequest = new RagAskRequest(
                 prepared.kbId(),
+                user.getId(),
                 question,
-                resolved.retrievalQuery(),
+                lookup.retrievalQuery(),
                 prepared.history(),
                 null
         );
@@ -230,7 +237,7 @@ public class ChatService {
                                 completedNormally,
                                 cancelUpstream,
                                 prepared.convId(),
-                                resolved.cacheKey(),
+                                lookup.cacheKeysToWrite(),
                                 sourcesRef,
                                 fullAnswer
                         ),
@@ -262,7 +269,7 @@ public class ChatService {
             AtomicBoolean completedNormally,
             Runnable cancelUpstream,
             Long convId,
-            String cacheKey,
+            List<String> cacheKeys,
             AtomicReference<List<Map<String, Object>>> sourcesRef,
             StringBuilder fullAnswer
     ) {
@@ -313,7 +320,7 @@ public class ChatService {
                         MessageEntity assistant = saveMessage(convId, "assistant", answer, sources);
                         return assistant.getId();
                     });
-                    qaCacheService.set(cacheKey, answer, sources);
+                    qaCacheService.setAll(cacheKeys, answer, sources);
                     Map<String, Object> done = new LinkedHashMap<>();
                     done.put("type", "done");
                     done.put("message_id", msgId);
@@ -347,17 +354,29 @@ public class ChatService {
         PreparedAsk result = transactionTemplate.execute(status -> {
             ConversationEntity conv = requireOwnedConversation(convId, userId);
             knowledgeBaseService.requireOwned(conv.getKnowledgeBaseId(), userId);
-            List<MessageEntity> allMessages = loadMessages(conv.getId());
-            int start = Math.max(0, allMessages.size() - 10);
-            List<HistoryTurn> history = allMessages.subList(start, allMessages.size()).stream()
-                    .map(m -> new HistoryTurn(m.getRole(), m.getContent()))
-                    .toList();
+            List<HistoryTurn> history = loadRecentHistory(conv.getId(), HISTORY_LIMIT);
             return new PreparedAsk(conv.getId(), conv.getKnowledgeBaseId(), history);
         });
         if (result == null) {
             throw ApiException.notFound("会话不存在");
         }
         return result;
+    }
+
+    private List<HistoryTurn> loadRecentHistory(Long convId, int limit) {
+        List<MessageEntity> recentDesc = messageMapper.selectList(
+                new LambdaQueryWrapper<MessageEntity>()
+                        .select(MessageEntity::getId, MessageEntity::getRole, MessageEntity::getContent)
+                        .eq(MessageEntity::getConversationId, convId)
+                        .orderByDesc(MessageEntity::getId)
+                        .last("LIMIT " + limit)
+        );
+        List<HistoryTurn> history = new ArrayList<>(recentDesc.size());
+        for (int i = recentDesc.size() - 1; i >= 0; i--) {
+            MessageEntity m = recentDesc.get(i);
+            history.add(new HistoryTurn(m.getRole(), m.getContent()));
+        }
+        return history;
     }
 
     private List<MessageEntity> loadMessages(Long convId) {

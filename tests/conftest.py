@@ -3,6 +3,8 @@ import os
 
 # 必须在导入 app 之前设置
 os.environ["TESTING"] = "1"
+os.environ["ENV"] = "test"
+os.environ["INTERNAL_API_TOKEN"] = "test-internal-token-0123456789abcdef"
 TEST_DB_HOST = os.environ.get("TEST_DB_HOST", "127.0.0.1")
 TEST_DB_PORT = os.environ.get("TEST_DB_PORT", "5432")
 TEST_DB_PASSWORD = os.environ.get("TEST_DB_PASSWORD", "rag")
