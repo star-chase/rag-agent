@@ -45,10 +45,14 @@ def _cache_key(kb_id: int, question: str) -> str:
 def _history_fingerprint(history: list[dict]) -> str:
     """对最近 4 条多轮对话生成指纹，隔离不同上文下的同名追问缓存。"""
     tail = [
-        {"role": m.get("role", ""), "content": str(m.get("content", "")).strip()}
+        {
+            "role": str(m.get("role") or ""),
+            "content": str(m.get("content") or "").strip(),
+        }
         for m in history[-4:]
     ]
-    raw = json.dumps(tail, ensure_ascii=False, sort_keys=True)
+    # 显式紧凑分隔符，与 Java Jackson 默认无空格序列化对齐，保证跨服务缓存键一致
+    raw = json.dumps(tail, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return hashlib.md5(raw.encode("utf-8")).hexdigest()[:12]
 
 

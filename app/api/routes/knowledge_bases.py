@@ -1,9 +1,12 @@
 """知识库 CRUD 路由（需登录，多租户隔离）。"""
 from fastapi import APIRouter, Depends, status
+from loguru import logger
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.deps import get_current_user, get_owned_knowledge_base
-from app.db.models import KnowledgeBase, User
+from app.core.storage import get_storage
+from app.db.models import Document, KnowledgeBase, User
 from app.db.session import get_db
 from app.schemas.knowledge_base import (
     KnowledgeBaseCreate,
@@ -12,6 +15,7 @@ from app.schemas.knowledge_base import (
     KnowledgeBaseWithStats,
 )
 from app.services import knowledge_base_service
+from app.services.chat_service import invalidate_kb_cache
 
 router = APIRouter(prefix="/knowledge-bases", tags=["knowledge-bases"])
 
@@ -55,4 +59,15 @@ async def delete_kb(
     kb: KnowledgeBase = Depends(get_owned_knowledge_base),
     db: AsyncSession = Depends(get_db),
 ):
+    kb_id = kb.id
+    storage_keys = list(await db.scalars(select(Document.storage_key).where(Document.knowledge_base_id == kb_id)))
     await knowledge_base_service.delete_knowledge_base(db, kb)
+    await db.commit()
+
+    storage = get_storage()
+    for storage_key in storage_keys:
+        try:
+            await storage.delete(storage_key)
+        except Exception as exc:  # noqa: BLE001 对象不存在等不阻塞删除
+            logger.warning("delete storage object failed after commit for key={}: {}", storage_key, exc)
+    await invalidate_kb_cache(kb_id)

@@ -1,7 +1,14 @@
 """应用配置：基于 pydantic-settings，从环境变量 / .env 读取。"""
 from functools import lru_cache
 
+from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+DEV_ENVS = frozenset({"dev", "development", "local", "test"})
+DEFAULT_DEV_JWT_SECRET = "please-change-me-to-a-long-random-string"
+DEFAULT_DEV_INTERNAL_TOKEN = "rag-internal-dev-token"
+MIN_INTERNAL_TOKEN_LENGTH = 32
+MIN_INTERNAL_TOKEN_UNIQUE_CHARS = 8
 
 
 class Settings(BaseSettings):
@@ -21,7 +28,7 @@ class Settings(BaseSettings):
     redis_url: str = "redis://localhost:6379/0"
 
     # JWT
-    jwt_secret: str = "please-change-me"
+    jwt_secret: str = DEFAULT_DEV_JWT_SECRET
     jwt_algorithm: str = "HS256"
     access_token_expire_minutes: int = 60 * 24  # 1 天
 
@@ -83,7 +90,26 @@ class Settings(BaseSettings):
     rate_limit_per_minute: int = 30
 
     # 内部服务鉴权（Java 业务层 -> Python AI 层 X-Internal-Token）
-    internal_api_token: str = "rag-internal-dev-token"
+    internal_api_token: str = DEFAULT_DEV_INTERNAL_TOKEN
+
+    @model_validator(mode="after")
+    def validate_internal_api_token(self) -> "Settings":
+        env_name = (self.env or "").strip().lower()
+        if env_name in DEV_ENVS:
+            return self
+        token = (self.internal_api_token or "").strip()
+        if (
+            not token
+            or token.lower() == DEFAULT_DEV_INTERNAL_TOKEN
+            or len(token) < MIN_INTERNAL_TOKEN_LENGTH
+            or len(set(token)) < MIN_INTERNAL_TOKEN_UNIQUE_CHARS
+        ):
+            raise ValueError(
+                f"非开发环境（ENV={self.env!r}）必须配置足够强的 INTERNAL_API_TOKEN"
+                f"（不可为空或默认开发令牌，长度至少 {MIN_INTERNAL_TOKEN_LENGTH} 字符且包含至少"
+                f" {MIN_INTERNAL_TOKEN_UNIQUE_CHARS} 个不同字符）"
+            )
+        return self
 
 
 @lru_cache

@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 from httpx import AsyncClient
+from pydantic import ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.config import settings
+from app.config import DEFAULT_DEV_JWT_SECRET, Settings, settings
 from app.core.storage import get_storage
 from app.db.models import Document, Message
 from app.services.ingest_service import make_storage_key
@@ -205,3 +207,43 @@ async def test_internal_ingest_not_found(client: AsyncClient) -> None:
         headers=_internal_headers(),
     )
     assert resp.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_verify_internal_token_fails_closed_when_empty(
+    client: AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "internal_api_token", "")
+    resp = await client.get("/internal/v1/health")
+    assert resp.status_code == 401
+
+
+def test_non_dev_requires_strong_internal_api_token() -> None:
+    dev_cfg = Settings(_env_file=None, env="dev", internal_api_token="rag-internal-dev-token")
+    assert dev_cfg.internal_api_token == "rag-internal-dev-token"
+
+    for bad_token in ("", "   ", "rag-internal-dev-token", "short-token-1234", "a" * 40):
+        with pytest.raises(ValidationError):
+            Settings(_env_file=None, env="prod", internal_api_token=bad_token)
+
+    strong_cfg = Settings(
+        _env_file=None,
+        env="prod",
+        internal_api_token="prod-internal-secret-9f8e7d6c5b4a3210",
+    )
+    assert strong_cfg.internal_api_token == "prod-internal-secret-9f8e7d6c5b4a3210"
+
+
+def test_default_jwt_secret_matches_java_and_env_example(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("JWT_SECRET", raising=False)
+    cfg = Settings(_env_file=None, env="dev")
+    assert cfg.jwt_secret == DEFAULT_DEV_JWT_SECRET == "please-change-me-to-a-long-random-string"
+
+
+def test_docker_compose_does_not_publish_python_api_port() -> None:
+    compose = (Path(__file__).resolve().parents[1] / "docker-compose.yml").read_text(encoding="utf-8")
+    api_block = compose.split("\n  api:\n", 1)[1].split("\n  worker:\n", 1)[0]
+    assert "expose:" in api_block
+    assert '"8000"' in api_block
+    assert "ports:" not in api_block

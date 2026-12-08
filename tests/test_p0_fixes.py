@@ -256,3 +256,105 @@ async def test_p0_4_multiturn_followup_cache_isolation_and_contextualization(
     msgs = await chat_service.list_messages(db_session, conv_obj)
     user_msgs = [m.content for m in msgs if m.role == "user"]
     assert user_msgs[-1] == "具体怎么申请？"
+
+
+def test_history_fingerprint_matches_java_compact_json_vector():
+    """Python 与 Java 对多轮历史指纹必须采用一致的紧凑 JSON 序列化，保证缓存键互通。"""
+    history = [
+        {"role": "user", "content": "  年假有几天？ "},
+        {"role": "assistant", "content": "入职满一年有 5 天年假。"},
+    ]
+    assert chat_service._history_fingerprint(history) == "243ba5f08ff9"
+
+
+async def test_delete_document_runs_side_effects_only_after_commit(monkeypatch):
+    """删除文档在数据库 commit 失败时，绝不能提前删除对象存储文件或清缓存。"""
+    import pytest
+
+    from app.api.routes import documents as doc_routes
+
+    deleted_keys: list[str] = []
+    invalidated_kbs: list[int] = []
+
+    class FakeStorage:
+        async def delete(self, key: str) -> None:
+            deleted_keys.append(key)
+
+    class FailingCommitSession:
+        def __init__(self) -> None:
+            self.deleted = []
+
+        async def delete(self, obj) -> None:
+            self.deleted.append(obj)
+
+        async def commit(self) -> None:
+            raise RuntimeError("simulated db commit failure")
+
+    async def fake_invalidate(kb_id: int) -> None:
+        invalidated_kbs.append(kb_id)
+
+    monkeypatch.setattr(doc_routes, "get_storage", lambda: FakeStorage())
+    monkeypatch.setattr(doc_routes, "invalidate_kb_cache", fake_invalidate)
+
+    fake_doc = Document(
+        knowledge_base_id=42,
+        filename="rollback.md",
+        storage_key="kb/42/u1/rollback.md",
+        file_type="md",
+        file_size=10,
+    )
+    fake_db = FailingCommitSession()
+
+    with pytest.raises(RuntimeError, match="simulated db commit failure"):
+        await doc_routes.delete_document(doc=fake_doc, db=fake_db)
+
+    assert len(fake_db.deleted) == 1
+    assert deleted_keys == []
+    assert invalidated_kbs == []
+
+
+async def test_delete_kb_runs_side_effects_only_after_commit(monkeypatch):
+    """删除知识库在数据库 commit 失败时，绝不能提前删除对象存储文件或清缓存。"""
+    import pytest
+
+    from app.api.routes import knowledge_bases as kb_routes
+    from app.db.models import KnowledgeBase
+
+    deleted_keys: list[str] = []
+    invalidated_kbs: list[int] = []
+
+    class FakeStorage:
+        async def delete(self, key: str) -> None:
+            deleted_keys.append(key)
+
+    class FailingCommitSession:
+        def __init__(self) -> None:
+            self.deleted = []
+
+        async def scalars(self, _stmt):
+            return ["kb/99/u1/a.md", "kb/99/u2/b.md"]
+
+        async def delete(self, obj) -> None:
+            self.deleted.append(obj)
+
+        async def flush(self) -> None:
+            pass
+
+        async def commit(self) -> None:
+            raise RuntimeError("simulated kb commit failure")
+
+    async def fake_invalidate(kb_id: int) -> None:
+        invalidated_kbs.append(kb_id)
+
+    monkeypatch.setattr(kb_routes, "get_storage", lambda: FakeStorage())
+    monkeypatch.setattr(kb_routes, "invalidate_kb_cache", fake_invalidate)
+
+    fake_kb = KnowledgeBase(id=99, name="rollback-kb", owner_id=1)
+    fake_db = FailingCommitSession()
+
+    with pytest.raises(RuntimeError, match="simulated kb commit failure"):
+        await kb_routes.delete_kb(kb=fake_kb, db=fake_db)
+
+    assert len(fake_db.deleted) == 1
+    assert deleted_keys == []
+    assert invalidated_kbs == []

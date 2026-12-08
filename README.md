@@ -83,7 +83,7 @@ cp .env.example .env
 # 编辑 .env：
 #   - 填入 EMBEDDING_API_KEY。当前嵌入是豆包 doubao-embedding-vision-251215，1024 维
 #   - 对话模型可继续用 LLM_MODE=fake，或填入 LLM_API_KEY（OpenAI 兼容，如 DeepSeek/通义）
-#   - 修改 JWT_SECRET 为随机长字符串
+#   - 修改 JWT_SECRET 为随机长字符串；非开发环境（ENV!=dev）还必须设置强随机 INTERNAL_API_TOKEN（>=32 字符）
 #   - 确保 CELERY_TASK_ALWAYS_EAGER=false（生产走 Celery worker）
 
 # 2. 一键启动（自动完成：建表 + pgvector 扩展 + HNSW 索引 + MinIO 桶初始化）
@@ -96,8 +96,7 @@ docker compose logs -f worker  # 文档处理任务日志
 
 # 4. 访问
 open http://localhost:8080/        # Java 业务层统一入口（含演示前端）
-open http://localhost:8080/docs    # Java 业务层 Swagger 文档
-open http://localhost:8000/docs    # Python AI 计算层文档（向后兼容保留）
+open http://localhost:8080/docs    # Java 业务层 Swagger 文档（Python :8000 仅容器内网可见）
 
 # 停止 / 清理（保留数据卷）
 docker compose down
@@ -125,7 +124,7 @@ python -m app.db.init_db          # 建表 + 扩展 + 索引
 uvicorn app.main:app --port 8000  # 启动 Python AI 计算服务
 celery -A app.workers.celery_app worker -l info   # 启动 worker（eager 模式可跳过）
 
-# 启动 Java 业务层（对外 8080，调用 8000 端口的 Python AI 服务；需要 JDK 21 + Maven）
+# 启动 Java 业务层（对外 8080，调用 8000 端口的 Python AI 服务；默认自动读取根目录 .env，需要 JDK 21 + Maven）
 mvn -f java-service/pom.xml spring-boot:run
 # 或打包运行：mvn -f java-service/pom.xml package -DskipTests && java -jar java-service/target/rag-business.jar
 ```

@@ -10,6 +10,7 @@ spring:
       schema-locations: classpath:schema-test.sql
 
 rag:
+  env: test
   jwt:
     secret: test-secret-0123456789abcdef0123456789abcdef
     expire-minutes: 60

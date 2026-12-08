@@ -1,11 +1,21 @@
 package com.ragagent.config;
 
+import jakarta.annotation.PostConstruct;
 import java.util.List;
+import java.util.Locale;
+import java.util.Set;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
 @ConfigurationProperties(prefix = "rag")
 public class RagProperties {
 
+    public static final String DEFAULT_DEV_JWT_SECRET = "please-change-me-to-a-long-random-string";
+    public static final String DEFAULT_DEV_INTERNAL_TOKEN = "rag-internal-dev-token";
+    public static final int MIN_INTERNAL_TOKEN_LENGTH = 32;
+    public static final int MIN_INTERNAL_TOKEN_UNIQUE_CHARS = 8;
+    private static final Set<String> DEV_ENVS = Set.of("dev", "development", "local", "test");
+
+    private String env = "dev";
     private String apiV1Prefix = "/api/v1";
     private List<String> corsOrigins = List.of("http://localhost:5173", "http://localhost:3000", "http://localhost:8080");
     private Jwt jwt = new Jwt();
@@ -14,6 +24,34 @@ public class RagProperties {
     private int rateLimitPerMinute = 30;
     private long cacheTtlSeconds = 3600;
     private String staticDir = "../app/static";
+
+    @PostConstruct
+    public void validateSecurityConfig() {
+        String envName = env == null ? "" : env.trim().toLowerCase(Locale.ROOT);
+        if (DEV_ENVS.contains(envName)) {
+            return;
+        }
+        String token = (ai != null && ai.getInternalToken() != null) ? ai.getInternalToken().trim() : "";
+        long distinctChars = token.chars().distinct().count();
+        if (token.isEmpty()
+                || DEFAULT_DEV_INTERNAL_TOKEN.equalsIgnoreCase(token)
+                || token.length() < MIN_INTERNAL_TOKEN_LENGTH
+                || distinctChars < MIN_INTERNAL_TOKEN_UNIQUE_CHARS) {
+            throw new IllegalStateException(
+                    "非开发环境（ENV=" + env + "）必须配置足够强的 INTERNAL_API_TOKEN"
+                            + "（不可为空或默认开发令牌，长度至少 " + MIN_INTERNAL_TOKEN_LENGTH
+                            + " 字符且包含至少 " + MIN_INTERNAL_TOKEN_UNIQUE_CHARS + " 个不同字符）"
+            );
+        }
+    }
+
+    public String getEnv() {
+        return env;
+    }
+
+    public void setEnv(String env) {
+        this.env = env;
+    }
 
     public String getApiV1Prefix() {
         return apiV1Prefix;
@@ -80,7 +118,7 @@ public class RagProperties {
     }
 
     public static class Jwt {
-        private String secret = "please-change-me";
+        private String secret = DEFAULT_DEV_JWT_SECRET;
         private long expireMinutes = 1440;
 
         public String getSecret() {
@@ -102,7 +140,7 @@ public class RagProperties {
 
     public static class Ai {
         private String baseUrl = "http://127.0.0.1:8000";
-        private String internalToken = "rag-internal-dev-token";
+        private String internalToken = DEFAULT_DEV_INTERNAL_TOKEN;
         private int connectTimeoutSeconds = 10;
         private int readTimeoutSeconds = 120;
         private int streamTimeoutSeconds = 180;

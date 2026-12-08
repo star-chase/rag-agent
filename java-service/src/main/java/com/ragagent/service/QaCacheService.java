@@ -13,6 +13,7 @@ import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.TreeMap;
@@ -67,7 +68,9 @@ public class QaCacheService {
         this.redisTemplate = redisTemplate;
         this.pythonAiClient = pythonAiClient;
         this.objectMapper = objectMapper;
-        this.canonicalMapper = objectMapper.copy().configure(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS, true);
+        this.canonicalMapper = objectMapper.copy()
+                .configure(SerializationFeature.ORDER_MAP_ENTRIES_BY_KEYS, true)
+                .configure(SerializationFeature.INDENT_OUTPUT, false);
         this.cacheTtl = Duration.ofSeconds(properties.getCacheTtlSeconds());
     }
 
@@ -100,11 +103,14 @@ public class QaCacheService {
         ContextualizeResponse ctx = pythonAiClient.contextualize(question, history);
         if (ctx != null && ctx.standaloneQuery() != null && !ctx.standaloneQuery().isBlank()) {
             String standalone = ctx.standaloneQuery().trim();
-            return new ResolvedQuery(standalone, "qa:" + kbId + ":ctx:" + md5Hex(standalone.toLowerCase()));
+            return new ResolvedQuery(standalone, "qa:" + kbId + ":ctx:" + md5Hex(standalone.toLowerCase(Locale.ROOT)));
         }
 
         String fp = historyFingerprint(history);
-        return new ResolvedQuery(question, "qa:" + kbId + ":hist:" + fp + ":" + md5Hex(question.trim().toLowerCase()));
+        return new ResolvedQuery(
+                question,
+                "qa:" + kbId + ":hist:" + fp + ":" + md5Hex(question.trim().toLowerCase(Locale.ROOT))
+        );
     }
 
     public Optional<CachedAnswer> get(String cacheKey) {
@@ -162,7 +168,7 @@ public class QaCacheService {
     }
 
     public String singleTurnKey(Long kbId, String question) {
-        return "qa:" + kbId + ":" + md5Hex(question.trim().toLowerCase());
+        return "qa:" + kbId + ":" + md5Hex(question.trim().toLowerCase(Locale.ROOT));
     }
 
     public String historyFingerprint(List<HistoryTurn> history) {

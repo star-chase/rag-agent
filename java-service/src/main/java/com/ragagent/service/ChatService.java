@@ -35,6 +35,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import reactor.core.Disposable;
+import reactor.core.Disposables;
 import reactor.core.scheduler.Schedulers;
 
 /**
@@ -168,7 +169,7 @@ public class ChatService {
         PreparedAsk prepared = prepareAskContext(user.getId(), convId);
         ResolvedQuery resolved = qaCacheService.resolveQueryAndCacheKey(prepared.kbId(), question, prepared.history());
 
-        SseEmitter emitter = new SseEmitter(streamTimeoutMs);
+        SseEmitter emitter = createEmitter();
 
         // 命中热点缓存：短事务落库后直接下发三段 SSE，无需请求 Python 模型层
         Optional<CachedAnswer> cachedOpt = qaCacheService.get(resolved.cacheKey());
@@ -198,6 +199,18 @@ public class ChatService {
         AtomicBoolean completedNormally = new AtomicBoolean(false);
         AtomicReference<List<Map<String, Object>>> sourcesRef = new AtomicReference<>(List.of());
         StringBuilder fullAnswer = new StringBuilder();
+        Disposable.Swap upstreamSubscription = Disposables.swap();
+
+        Runnable cancelUpstream = () -> {
+            closed.set(true);
+            upstreamSubscription.dispose();
+        };
+        emitter.onCompletion(cancelUpstream);
+        emitter.onTimeout(() -> {
+            cancelUpstream.run();
+            completeQuietly(emitter);
+        });
+        emitter.onError(ex -> cancelUpstream.run());
 
         RagAskRequest aiRequest = new RagAskRequest(
                 prepared.kbId(),
@@ -215,6 +228,7 @@ public class ChatService {
                                 emitter,
                                 closed,
                                 completedNormally,
+                                cancelUpstream,
                                 prepared.convId(),
                                 resolved.cacheKey(),
                                 sourcesRef,
@@ -223,26 +237,20 @@ public class ChatService {
                         err -> {
                             log.error("Upstream AI stream error for conv_id={}: {}", prepared.convId(), err.getMessage());
                             if (closed.compareAndSet(false, true)) {
-                                sendSseQuietly(emitter, Map.of("type", "error", "detail", "生成回答时出错"));
-                                emitter.complete();
+                                try {
+                                    sendSseQuietly(emitter, Map.of("type", "error", "detail", "生成回答时出错"));
+                                } finally {
+                                    completeQuietly(emitter);
+                                }
                             }
                         },
                         () -> {
                             if (!completedNormally.get() && closed.compareAndSet(false, true)) {
-                                emitter.complete();
+                                completeQuietly(emitter);
                             }
                         }
                 );
-
-        Runnable cancelUpstream = () -> {
-            closed.set(true);
-            if (!subscription.isDisposed()) {
-                subscription.dispose();
-            }
-        };
-        emitter.onCompletion(cancelUpstream);
-        emitter.onTimeout(cancelUpstream);
-        emitter.onError(ex -> cancelUpstream.run());
+        upstreamSubscription.update(subscription);
 
         return emitter;
     }
@@ -252,6 +260,7 @@ public class ChatService {
             SseEmitter emitter,
             AtomicBoolean closed,
             AtomicBoolean completedNormally,
+            Runnable cancelUpstream,
             Long convId,
             String cacheKey,
             AtomicReference<List<Map<String, Object>>> sourcesRef,
@@ -277,7 +286,8 @@ public class ChatService {
                 List<Map<String, Object>> sources = extractSources(payload.get("sources"));
                 sourcesRef.set(sources);
                 if (!sendSseQuietly(emitter, Map.of("type", "sources", "sources", sources))) {
-                    closed.set(true);
+                    cancelUpstream.run();
+                    completeQuietly(emitter);
                 }
             }
             case "delta" -> {
@@ -285,7 +295,8 @@ public class ChatService {
                 if (!text.isEmpty()) {
                     fullAnswer.append(text);
                     if (!sendSseQuietly(emitter, Map.of("type", "delta", "text", text))) {
-                        closed.set(true);
+                        cancelUpstream.run();
+                        completeQuietly(emitter);
                     }
                 }
             }
@@ -296,18 +307,24 @@ public class ChatService {
                 completedNormally.set(true);
                 String answer = fullAnswer.toString();
                 List<Map<String, Object>> sources = sourcesRef.get();
-                // 段 2 短事务：流式完成后新开短事务写入 assistant 消息并提交
-                Long msgId = transactionTemplate.execute(status -> {
-                    MessageEntity assistant = saveMessage(convId, "assistant", answer, sources);
-                    return assistant.getId();
-                });
-                qaCacheService.set(cacheKey, answer, sources);
-                Map<String, Object> done = new LinkedHashMap<>();
-                done.put("type", "done");
-                done.put("message_id", msgId);
-                done.put("cached", false);
-                sendSseQuietly(emitter, done);
-                emitter.complete();
+                try {
+                    // 段 2 短事务：流式完成后新开短事务写入 assistant 消息并提交
+                    Long msgId = transactionTemplate.execute(status -> {
+                        MessageEntity assistant = saveMessage(convId, "assistant", answer, sources);
+                        return assistant.getId();
+                    });
+                    qaCacheService.set(cacheKey, answer, sources);
+                    Map<String, Object> done = new LinkedHashMap<>();
+                    done.put("type", "done");
+                    done.put("message_id", msgId);
+                    done.put("cached", false);
+                    sendSseQuietly(emitter, done);
+                } catch (RuntimeException ex) {
+                    log.error("Failed to persist assistant message for conv_id={}: {}", convId, ex.getMessage(), ex);
+                    sendSseQuietly(emitter, Map.of("type", "error", "detail", "保存回答失败"));
+                } finally {
+                    completeQuietly(emitter);
+                }
             }
             case "error" -> {
                 if (closed.compareAndSet(false, true)) {
@@ -315,8 +332,11 @@ public class ChatService {
                     String detail = payload.get("detail") != null
                             ? String.valueOf(payload.get("detail"))
                             : "生成回答时出错";
-                    sendSseQuietly(emitter, Map.of("type", "error", "detail", detail));
-                    emitter.complete();
+                    try {
+                        sendSseQuietly(emitter, Map.of("type", "error", "detail", detail));
+                    } finally {
+                        completeQuietly(emitter);
+                    }
                 }
             }
             default -> log.debug("Ignore unknown SSE event type: {}", type);
@@ -374,6 +394,10 @@ public class ChatService {
         }
     }
 
+    SseEmitter createEmitter() {
+        return new SseEmitter(streamTimeoutMs);
+    }
+
     private boolean sendSseQuietly(SseEmitter emitter, Map<String, Object> event) {
         try {
             emitter.send(SseEmitter.event().data(event));
@@ -381,6 +405,14 @@ public class ChatService {
         } catch (IOException | IllegalStateException ex) {
             log.debug("Client SSE send stopped: {}", ex.getMessage());
             return false;
+        }
+    }
+
+    private void completeQuietly(SseEmitter emitter) {
+        try {
+            emitter.complete();
+        } catch (Exception ex) {
+            log.debug("Client SSE complete ignored: {}", ex.getMessage());
         }
     }
 

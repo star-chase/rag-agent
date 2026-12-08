@@ -18,6 +18,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -157,8 +159,35 @@ public class DocumentService {
     public void deleteDocument(Long docId, Long ownerId) {
         DocumentEntity doc = requireOwnedDocument(docId, ownerId);
         Long kbId = doc.getKnowledgeBaseId();
-        storageService.delete(doc.getStorageKey());
+        String storageKey = doc.getStorageKey();
         documentMapper.deleteById(doc.getId());
-        qaCacheService.invalidateKbCache(kbId);
+        runAfterCommit(() -> {
+            deleteStorageQuietly(storageKey);
+            qaCacheService.invalidateKbCache(kbId);
+        });
+    }
+
+    private void deleteStorageQuietly(String storageKey) {
+        if (storageKey == null || storageKey.isBlank()) {
+            return;
+        }
+        try {
+            storageService.delete(storageKey);
+        } catch (RuntimeException ex) {
+            log.warn("Failed to delete storage object {} after commit: {}", storageKey, ex.getMessage());
+        }
+    }
+
+    private static void runAfterCommit(Runnable action) {
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    action.run();
+                }
+            });
+        } else {
+            action.run();
+        }
     }
 }

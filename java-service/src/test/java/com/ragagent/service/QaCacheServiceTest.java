@@ -9,6 +9,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.SerializationFeature;
 import com.ragagent.client.PythonAiClient;
 import com.ragagent.config.RagProperties;
 import com.ragagent.dto.InternalAiDtos.ContextualizeResponse;
@@ -70,5 +71,20 @@ class QaCacheServiceTest {
         assertThat(r1.cacheKey()).startsWith("qa:7:hist:");
         assertThat(r2.cacheKey()).startsWith("qa:7:hist:");
         assertThat(r1.cacheKey()).isNotEqualTo(r2.cacheKey());
+    }
+
+    @Test
+    void historyFingerprintMatchesPythonCompactJsonGoldenVector() {
+        List<HistoryTurn> history = List.of(
+                new HistoryTurn("user", "  年假有几天？ "),
+                new HistoryTurn("assistant", "入职满一年有 5 天年假。")
+        );
+        // 与 Python json.dumps(..., ensure_ascii=False, sort_keys=True, separators=(",", ":")) 生成的 MD5 前 12 位一致
+        assertThat(cacheService.historyFingerprint(history)).isEqualTo("243ba5f08ff9");
+
+        // 即使注入的 ObjectMapper 开启了缩进美化，canonicalMapper 仍输出紧凑 JSON
+        ObjectMapper prettyMapper = new ObjectMapper().enable(SerializationFeature.INDENT_OUTPUT);
+        QaCacheService prettyService = new QaCacheService(redisTemplate, pythonAiClient, prettyMapper, new RagProperties());
+        assertThat(prettyService.historyFingerprint(history)).isEqualTo("243ba5f08ff9");
     }
 }

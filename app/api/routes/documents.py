@@ -1,5 +1,6 @@
 """文档路由：上传 / 列表 / 详情 / 删除 / 状态。"""
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
+from loguru import logger
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -112,13 +113,15 @@ async def delete_document(
     doc: Document = Depends(get_owned_document),
     db: AsyncSession = Depends(get_db),
 ) -> None:
-    """删除文档：先删对象存储文件，再删数据库记录（级联删除 chunks）。"""
+    """删除文档：先提交数据库记录删除（级联删除 chunks），提交成功后再删对象存储文件并清缓存。"""
     kb_id = doc.knowledge_base_id
+    storage_key = doc.storage_key
+    await db.delete(doc)
+    await db.commit()
+
     storage = get_storage()
     try:
-        await storage.delete(doc.storage_key)
-    except Exception:  # noqa: BLE001 对象不存在等不阻塞删除
-        pass
-    await db.delete(doc)
-    await db.flush()
+        await storage.delete(storage_key)
+    except Exception as exc:  # noqa: BLE001 对象不存在等不阻塞删除
+        logger.warning("delete storage object failed after commit for key={}: {}", storage_key, exc)
     await invalidate_kb_cache(kb_id)

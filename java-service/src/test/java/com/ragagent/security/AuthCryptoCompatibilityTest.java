@@ -40,4 +40,46 @@ class AuthCryptoCompatibilityTest {
                 .extracting("status")
                 .isEqualTo(HttpStatus.UNAUTHORIZED);
     }
+
+    @Test
+    void defaultJwtSecretMatchesPythonAndEnvExample() {
+        RagProperties props = new RagProperties();
+        assertThat(props.getJwt().getSecret()).isEqualTo("please-change-me-to-a-long-random-string");
+    }
+
+    @Test
+    void nonDevEnvironmentRequiresStrongInternalApiToken() {
+        RagProperties devProps = new RagProperties();
+        devProps.setEnv("dev");
+        devProps.validateSecurityConfig();
+
+        RagProperties prodDefault = new RagProperties();
+        prodDefault.setEnv("prod");
+        assertThatThrownBy(prodDefault::validateSecurityConfig)
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("INTERNAL_API_TOKEN");
+
+        RagProperties prodEmpty = new RagProperties();
+        prodEmpty.setEnv("prod");
+        prodEmpty.getAi().setInternalToken("   ");
+        assertThatThrownBy(prodEmpty::validateSecurityConfig)
+                .isInstanceOf(IllegalStateException.class);
+
+        RagProperties prodShort = new RagProperties();
+        prodShort.setEnv("staging");
+        prodShort.getAi().setInternalToken("short-secret-12345");
+        assertThatThrownBy(prodShort::validateSecurityConfig)
+                .isInstanceOf(IllegalStateException.class);
+
+        RagProperties prodLowEntropy = new RagProperties();
+        prodLowEntropy.setEnv("prod");
+        prodLowEntropy.getAi().setInternalToken("a".repeat(40));
+        assertThatThrownBy(prodLowEntropy::validateSecurityConfig)
+                .isInstanceOf(IllegalStateException.class);
+
+        RagProperties prodStrong = new RagProperties();
+        prodStrong.setEnv("prod");
+        prodStrong.getAi().setInternalToken("prod-internal-secret-9f8e7d6c5b4a3210");
+        prodStrong.validateSecurityConfig();
+    }
 }

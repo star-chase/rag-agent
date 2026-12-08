@@ -41,12 +41,10 @@ router = APIRouter(prefix="/internal/v1", tags=["internal-ai"])
 def verify_internal_token(
     x_internal_token: str | None = Header(default=None, alias="X-Internal-Token"),
 ) -> None:
-    """校验 Java 业务层传入的内部共享密钥；配置为空字符串时跳过校验。"""
+    """校验 Java 业务层传入的内部共享密钥；未配置密钥时默认拒绝（fail-closed）。"""
     expected = (settings.internal_api_token or "").strip()
-    if not expected:
-        return
     provided = (x_internal_token or "").strip()
-    if not provided or not hmac.compare_digest(provided, expected):
+    if not expected or not provided or not hmac.compare_digest(provided, expected):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="无效的内部服务凭证",
@@ -255,6 +253,9 @@ async def internal_rag_ask_stream(
 
         sources = rag_service.format_sources(search_result.chunks)
         messages = rag_service.build_messages(data.question, search_result.chunks, history_dicts)
+        if await request.is_disconnected():
+            logger.info("[req={}] internal rag stream client disconnected before generation", req_id)
+            return
         yield f"data: {json.dumps({'type': 'sources', 'sources': sources}, ensure_ascii=False)}\n\n"
 
         try:
