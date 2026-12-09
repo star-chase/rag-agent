@@ -1,15 +1,18 @@
 package com.ragagent.client;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.PropertyNamingStrategies;
+import com.ragagent.common.ApiException;
 import com.ragagent.config.RagProperties;
 import com.ragagent.dto.InternalAiDtos.IngestResponse;
 import com.ragagent.dto.InternalAiDtos.RagAskRequest;
 import com.ragagent.dto.InternalAiDtos.RagAskResponse;
 import com.ragagent.security.RequestIdFilter;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
@@ -18,6 +21,9 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.slf4j.MDC;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.http.codec.ServerSentEvent;
 import org.springframework.http.codec.json.Jackson2JsonDecoder;
 import org.springframework.http.codec.json.Jackson2JsonEncoder;
@@ -129,5 +135,48 @@ class PythonAiClientTest {
         assertThat(events.get(1).data()).contains("弹性打卡");
         assertThat(events.get(2).data()).contains("九点到十点");
         assertThat(events.get(3).data()).contains("\"type\":\"done\"");
+    }
+
+    @Test
+    void forwardMcpPreservesSuccessAnd401WwwAuthenticateHeaders() throws InterruptedException {
+        server.enqueue(new MockResponse()
+                .setResponseCode(200)
+                .setHeader("Content-Type", "application/json")
+                .setHeader("MCP-Protocol-Version", "2025-03-26")
+                .setBody("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"tools\":[]}}"));
+        server.enqueue(new MockResponse()
+                .setResponseCode(401)
+                .setHeader("Content-Type", "application/json")
+                .setHeader("WWW-Authenticate", "Bearer error=\"invalid_token\"")
+                .setHeader("MCP-Protocol-Version", "2025-03-26")
+                .setBody("{\"detail\":\"无效或过期的令牌\"}"));
+
+        MDC.put(RequestIdFilter.MDC_KEY, "mcp-req-9");
+        byte[] payload = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}".getBytes(StandardCharsets.UTF_8);
+
+        ResponseEntity<byte[]> okResp = client.forwardMcp(payload, "Bearer jwt-123", "application/json");
+        assertThat(okResp.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(new String(okResp.getBody(), StandardCharsets.UTF_8)).contains("\"tools\":[]");
+
+        RecordedRequest mcpReq = server.takeRequest();
+        assertThat(mcpReq.getPath()).isEqualTo("/mcp");
+        assertThat(mcpReq.getHeader(HttpHeaders.AUTHORIZATION)).isEqualTo("Bearer jwt-123");
+        assertThat(mcpReq.getHeader(RequestIdFilter.HEADER_NAME)).isEqualTo("mcp-req-9");
+
+        ResponseEntity<byte[]> unauthResp = client.forwardMcp(payload, "Bearer expired", "application/json");
+        assertThat(unauthResp.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        assertThat(unauthResp.getHeaders().getFirst(HttpHeaders.WWW_AUTHENTICATE))
+                .isEqualTo("Bearer error=\"invalid_token\"");
+        assertThat(unauthResp.getHeaders().getFirst("MCP-Protocol-Version")).isEqualTo("2025-03-26");
+        assertThat(new String(unauthResp.getBody(), StandardCharsets.UTF_8)).contains("无效或过期的令牌");
+    }
+
+    @Test
+    void forwardMcpThrowsBadGatewayWhenUpstreamUnreachable() throws IOException {
+        server.shutdown();
+        assertThatThrownBy(() -> client.forwardMcp("{}".getBytes(StandardCharsets.UTF_8), null, "application/json"))
+                .isInstanceOf(ApiException.class)
+                .extracting("status")
+                .isEqualTo(HttpStatus.BAD_GATEWAY);
     }
 }

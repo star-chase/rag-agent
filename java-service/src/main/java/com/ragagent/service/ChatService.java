@@ -48,6 +48,7 @@ import reactor.core.scheduler.Schedulers;
 public class ChatService {
 
     private static final Logger log = LoggerFactory.getLogger(ChatService.class);
+    private static final int CONVERSATION_LIST_LIMIT = 50;
     private static final int HISTORY_LIMIT = 10;
     private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<>() {};
     private static final TypeReference<List<Map<String, Object>>> LIST_MAP_TYPE = new TypeReference<>() {};
@@ -96,12 +97,7 @@ public class ChatService {
     }
 
     public List<ConversationOut> listConversations(Long userId) {
-        List<ConversationEntity> rows = conversationMapper.selectList(
-                new LambdaQueryWrapper<ConversationEntity>()
-                        .eq(ConversationEntity::getUserId, userId)
-                        .orderByDesc(ConversationEntity::getId)
-                        .last("LIMIT 50")
-        );
+        List<ConversationEntity> rows = conversationMapper.findRecentByUserId(userId, CONVERSATION_LIST_LIMIT);
         return rows.stream().map(ConversationOut::from).toList();
     }
 
@@ -364,13 +360,10 @@ public class ChatService {
     }
 
     private List<HistoryTurn> loadRecentHistory(Long convId, int limit) {
-        List<MessageEntity> recentDesc = messageMapper.selectList(
-                new LambdaQueryWrapper<MessageEntity>()
-                        .select(MessageEntity::getId, MessageEntity::getRole, MessageEntity::getContent)
-                        .eq(MessageEntity::getConversationId, convId)
-                        .orderByDesc(MessageEntity::getId)
-                        .last("LIMIT " + limit)
-        );
+        List<MessageEntity> recentDesc = messageMapper.findRecentHistoryByConversationId(convId, limit);
+        if (recentDesc == null || recentDesc.isEmpty()) {
+            return List.of();
+        }
         List<HistoryTurn> history = new ArrayList<>(recentDesc.size());
         for (int i = recentDesc.size() - 1; i >= 0; i--) {
             MessageEntity m = recentDesc.get(i);

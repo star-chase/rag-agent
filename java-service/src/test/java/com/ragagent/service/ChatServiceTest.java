@@ -2,6 +2,7 @@ package com.ragagent.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -76,7 +77,7 @@ class ChatServiceTest {
         kb.setId(20L);
         kb.setOwnerId(1L);
         when(knowledgeBaseService.requireOwned(20L, 1L)).thenReturn(kb);
-        when(messageMapper.selectList(any())).thenReturn(List.of());
+        when(messageMapper.findRecentHistoryByConversationId(anyLong(), anyInt())).thenReturn(List.of());
         when(qaCacheService.lookupOrResolve(anyLong(), anyString(), anyList()))
                 .thenReturn(new CacheLookupResult(Optional.empty(), "测试问题", List.of("qa:20:abc")));
 
@@ -225,6 +226,126 @@ class ChatServiceTest {
                 .as("Upstream subscription must be cancelled when sources send fails")
                 .isTrue();
         assertThat(emitter.completedLatch.await(3, TimeUnit.SECONDS)).isTrue();
+    }
+
+    @Test
+    void askStreamEmitsErrorAndCompletesWhenUpstreamFluxErrors() throws InterruptedException {
+        when(messageMapper.insert(any(MessageEntity.class))).thenAnswer(inv -> {
+            MessageEntity msg = inv.getArgument(0);
+            msg.setId(100L);
+            return 1;
+        });
+
+        Flux<ServerSentEvent<String>> upstream = Flux.concat(
+                Flux.just(ServerSentEvent.builder("{\"type\":\"sources\",\"sources\":[]}").build()),
+                Flux.error(new RuntimeException("upstream connection reset"))
+        );
+        when(pythonAiClient.askStream(any())).thenReturn(upstream);
+
+        RecordingSseEmitter emitter = new RecordingSseEmitter(-1);
+        ChatService service = new ChatService(
+                conversationMapper,
+                messageMapper,
+                knowledgeBaseService,
+                rateLimitService,
+                qaCacheService,
+                pythonAiClient,
+                transactionTemplate,
+                objectMapper,
+                properties
+        ) {
+            @Override
+            SseEmitter createEmitter() {
+                return emitter;
+            }
+        };
+
+        service.askStream(user, 10L, "测试问题");
+
+        assertThat(emitter.completedLatch.await(3, TimeUnit.SECONDS)).isTrue();
+        assertThat(emitter.sentPayloads).anyMatch(s -> s.contains("\"type\":\"error\"") && s.contains("生成回答时出错"));
+        verify(qaCacheService, never()).setAll(anyList(), anyString(), anyList());
+        // 仅写入 1 条 user 消息，未写入残缺 assistant 消息
+        verify(messageMapper).insert(any(MessageEntity.class));
+    }
+
+    @Test
+    void askStreamForwardsUpstreamErrorEventAndDoesNotPersistAssistant() throws InterruptedException {
+        when(messageMapper.insert(any(MessageEntity.class))).thenAnswer(inv -> {
+            MessageEntity msg = inv.getArgument(0);
+            msg.setId(100L);
+            return 1;
+        });
+
+        Flux<ServerSentEvent<String>> upstream = Flux.just(
+                ServerSentEvent.builder("{\"type\":\"sources\",\"sources\":[]}").build(),
+                ServerSentEvent.builder("{\"type\":\"error\",\"detail\":\"上游模型限流\"}").build()
+        );
+        when(pythonAiClient.askStream(any())).thenReturn(upstream);
+
+        RecordingSseEmitter emitter = new RecordingSseEmitter(-1);
+        ChatService service = new ChatService(
+                conversationMapper,
+                messageMapper,
+                knowledgeBaseService,
+                rateLimitService,
+                qaCacheService,
+                pythonAiClient,
+                transactionTemplate,
+                objectMapper,
+                properties
+        ) {
+            @Override
+            SseEmitter createEmitter() {
+                return emitter;
+            }
+        };
+
+        service.askStream(user, 10L, "测试问题");
+
+        assertThat(emitter.completedLatch.await(3, TimeUnit.SECONDS)).isTrue();
+        assertThat(emitter.sentPayloads).anyMatch(s -> s.contains("\"type\":\"error\"") && s.contains("上游模型限流"));
+        verify(qaCacheService, never()).setAll(anyList(), anyString(), anyList());
+        verify(messageMapper).insert(any(MessageEntity.class));
+    }
+
+    @Test
+    void askStreamCompletesQuietlyWhenUpstreamEndsWithoutDoneEvent() throws InterruptedException {
+        when(messageMapper.insert(any(MessageEntity.class))).thenAnswer(inv -> {
+            MessageEntity msg = inv.getArgument(0);
+            msg.setId(100L);
+            return 1;
+        });
+
+        Flux<ServerSentEvent<String>> upstream = Flux.just(
+                ServerSentEvent.builder("{\"type\":\"sources\",\"sources\":[]}").build(),
+                ServerSentEvent.builder("{\"type\":\"delta\",\"text\":\"截断输出\"}").build()
+        );
+        when(pythonAiClient.askStream(any())).thenReturn(upstream);
+
+        RecordingSseEmitter emitter = new RecordingSseEmitter(-1);
+        ChatService service = new ChatService(
+                conversationMapper,
+                messageMapper,
+                knowledgeBaseService,
+                rateLimitService,
+                qaCacheService,
+                pythonAiClient,
+                transactionTemplate,
+                objectMapper,
+                properties
+        ) {
+            @Override
+            SseEmitter createEmitter() {
+                return emitter;
+            }
+        };
+
+        service.askStream(user, 10L, "测试问题");
+
+        assertThat(emitter.completedLatch.await(3, TimeUnit.SECONDS)).isTrue();
+        verify(qaCacheService, never()).setAll(anyList(), anyString(), anyList());
+        verify(messageMapper).insert(any(MessageEntity.class));
     }
 
     private static final class RecordingSseEmitter extends SseEmitter {

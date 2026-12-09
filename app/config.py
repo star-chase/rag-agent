@@ -1,5 +1,4 @@
 """应用配置：基于 pydantic-settings，从环境变量 / .env 读取。"""
-import os
 from functools import lru_cache
 
 from pydantic import model_validator
@@ -8,9 +7,12 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 DEV_ENVS = frozenset({"dev", "development", "local", "test"})
 TEST_ENVS = frozenset({"test"})
 DEFAULT_DEV_JWT_SECRET = "please-change-me-to-a-long-random-string"
+FORBIDDEN_JWT_SECRETS = frozenset({DEFAULT_DEV_JWT_SECRET, "please-change-me"})
 FORBIDDEN_INTERNAL_TOKENS = frozenset({"rag-internal-dev-token"})
 MIN_INTERNAL_TOKEN_LENGTH = 32
 MIN_INTERNAL_TOKEN_UNIQUE_CHARS = 8
+MIN_JWT_SECRET_LENGTH = 32
+MIN_JWT_SECRET_UNIQUE_CHARS = 8
 
 
 class Settings(BaseSettings):
@@ -95,8 +97,9 @@ class Settings(BaseSettings):
     internal_api_token: str = ""
 
     def is_test_mode(self) -> bool:
+        """仅当 ENV=test 时视为测试模式；不允许通过 TESTING=1 在 prod/staging 绕过安全校验。"""
         env_name = (self.env or "").strip().lower()
-        return env_name in TEST_ENVS or os.environ.get("TESTING") == "1"
+        return env_name in TEST_ENVS
 
     def require_strong_internal_api_token(self) -> None:
         if self.is_test_mode():
@@ -114,14 +117,35 @@ class Settings(BaseSettings):
                 f" {MIN_INTERNAL_TOKEN_UNIQUE_CHARS} 个不同字符；可用 openssl rand -hex 32 生成）"
             )
 
+    def require_strong_jwt_secret(self) -> None:
+        env_name = (self.env or "").strip().lower()
+        if env_name in DEV_ENVS:
+            return
+        secret = (self.jwt_secret or "").strip()
+        if (
+            not secret
+            or secret.lower() in FORBIDDEN_JWT_SECRETS
+            or len(secret) < MIN_JWT_SECRET_LENGTH
+            or len(set(secret)) < MIN_JWT_SECRET_UNIQUE_CHARS
+        ):
+            raise ValueError(
+                f"非开发环境（ENV={self.env!r}）必须配置足够强的 JWT_SECRET"
+                f"（不可为空或默认占位符，长度至少 {MIN_JWT_SECRET_LENGTH} 字符且包含至少"
+                f" {MIN_JWT_SECRET_UNIQUE_CHARS} 个不同字符；可用 openssl rand -hex 32 生成）"
+            )
+
     @model_validator(mode="after")
-    def validate_internal_api_token(self) -> "Settings":
+    def validate_security_settings(self) -> "Settings":
         if self.is_test_mode():
             return self
         env_name = (self.env or "").strip().lower()
         token = (self.internal_api_token or "").strip()
-        # 非 dev 环境始终必填；dev 环境下只要配置了非空值也立即校验强度，禁止使用旧公开默认令牌
-        if env_name not in DEV_ENVS or token:
+        # 非 dev 环境始终强制校验强 INTERNAL_API_TOKEN 与强 JWT_SECRET；
+        # dev 环境下只要配置了非空 token 也立即校验强度，禁止使用旧公开默认令牌
+        if env_name not in DEV_ENVS:
+            self.require_strong_internal_api_token()
+            self.require_strong_jwt_secret()
+        elif token:
             self.require_strong_internal_api_token()
         return self
 

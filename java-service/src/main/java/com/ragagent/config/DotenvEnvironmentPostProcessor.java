@@ -1,12 +1,14 @@
 package com.ragagent.config;
 
 import java.io.IOException;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.OptionalInt;
 import java.util.Set;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.context.config.ConfigDataEnvironmentPostProcessor;
@@ -27,6 +29,7 @@ import org.springframework.core.env.Profiles;
 public class DotenvEnvironmentPostProcessor implements EnvironmentPostProcessor, Ordered {
 
     public static final String PROPERTY_SOURCE_NAME = "rag-dotenv";
+    public static final String REDIS_DB_PROPERTY_SOURCE_NAME = "rag-redis-url-database";
 
     static final Set<String> ALLOWED_KEYS = Set.of(
             "ENV",
@@ -60,12 +63,58 @@ public class DotenvEnvironmentPostProcessor implements EnvironmentPostProcessor,
             return;
         }
         Path envFile = locateDotenv(Path.of("").toAbsolutePath().normalize());
-        if (envFile == null) {
+        if (envFile != null) {
+            Map<String, Object> parsed = parseDotenv(envFile);
+            if (!parsed.isEmpty()) {
+                environment.getPropertySources().addLast(new MapPropertySource(PROPERTY_SOURCE_NAME, parsed));
+            }
+        }
+        applyRedisDatabaseFromUrl(environment);
+    }
+
+    /**
+     * Spring Boot 的 spring.data.redis.url 默认不解析路径中的库号（如 /2、/15），
+     * 这里在未显式配置 spring.data.redis.database 时自动从 REDIS_URL 补齐，与 Python redis-py 保持一致。
+     */
+    static void applyRedisDatabaseFromUrl(ConfigurableEnvironment environment) {
+        if (environment.containsProperty("spring.data.redis.database")
+                || environment.containsProperty("SPRING_DATA_REDIS_DATABASE")) {
             return;
         }
-        Map<String, Object> parsed = parseDotenv(envFile);
-        if (!parsed.isEmpty()) {
-            environment.getPropertySources().addLast(new MapPropertySource(PROPERTY_SOURCE_NAME, parsed));
+        String redisUrl = environment.getProperty("spring.data.redis.url");
+        if (redisUrl == null || redisUrl.isBlank()) {
+            redisUrl = environment.getProperty("REDIS_URL");
+        }
+        OptionalInt dbIndex = extractRedisDatabase(redisUrl);
+        if (dbIndex.isPresent()) {
+            environment.getPropertySources().addLast(
+                    new MapPropertySource(REDIS_DB_PROPERTY_SOURCE_NAME, Map.of("spring.data.redis.database", dbIndex.getAsInt()))
+            );
+        }
+    }
+
+    static OptionalInt extractRedisDatabase(String redisUrl) {
+        if (redisUrl == null || redisUrl.isBlank()) {
+            return OptionalInt.empty();
+        }
+        try {
+            URI uri = URI.create(redisUrl.trim());
+            String path = uri.getPath();
+            if (path == null || path.isBlank() || "/".equals(path)) {
+                return OptionalInt.empty();
+            }
+            String segment = path.startsWith("/") ? path.substring(1) : path;
+            int slash = segment.indexOf('/');
+            if (slash >= 0) {
+                segment = segment.substring(0, slash);
+            }
+            if (segment.isEmpty()) {
+                return OptionalInt.empty();
+            }
+            int db = Integer.parseInt(segment);
+            return db >= 0 ? OptionalInt.of(db) : OptionalInt.empty();
+        } catch (IllegalArgumentException ex) {
+            return OptionalInt.empty();
         }
     }
 

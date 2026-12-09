@@ -3,6 +3,7 @@ package com.ragagent.controller;
 import com.ragagent.dto.DocumentDtos.ChunkOut;
 import com.ragagent.dto.DocumentDtos.DocumentOut;
 import com.ragagent.dto.DocumentDtos.DocumentStatusOut;
+import com.ragagent.entity.DocumentEntity;
 import com.ragagent.entity.UserEntity;
 import com.ragagent.security.CurrentUser;
 import com.ragagent.service.DocumentService;
@@ -11,6 +12,7 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import java.util.List;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -36,14 +38,27 @@ public class DocumentController {
             value = "/knowledge-bases/{kbId}/documents",
             consumes = MediaType.MULTIPART_FORM_DATA_VALUE
     )
-    @ResponseStatus(HttpStatus.CREATED)
-    @Operation(summary = "上传文档并触发 Python AI 异步摄入")
-    public DocumentOut upload(
+    @Operation(summary = "上传文档并触发 Python AI 异步摄入（已落库但触发摄入失败时返回 202 + failed 状态，可调用 retry 重试）")
+    public ResponseEntity<DocumentOut> upload(
             @PathVariable Long kbId,
             @RequestParam("file") MultipartFile file,
             @CurrentUser UserEntity user
     ) {
-        return documentService.upload(kbId, user.getId(), file);
+        DocumentOut out = documentService.upload(kbId, user.getId(), file);
+        HttpStatus status = DocumentEntity.STATUS_FAILED.equals(out.status())
+                ? HttpStatus.ACCEPTED
+                : HttpStatus.CREATED;
+        return ResponseEntity.status(status).body(out);
+    }
+
+    @PostMapping("/documents/{docId}/retry")
+    @Operation(summary = "重试失败文档的 AI 摄入流水线")
+    public ResponseEntity<DocumentOut> retry(@PathVariable Long docId, @CurrentUser UserEntity user) {
+        DocumentOut out = documentService.retryIngest(docId, user.getId());
+        HttpStatus status = DocumentEntity.STATUS_READY.equals(out.status())
+                ? HttpStatus.OK
+                : HttpStatus.ACCEPTED;
+        return ResponseEntity.status(status).body(out);
     }
 
     @GetMapping("/knowledge-bases/{kbId}/documents")

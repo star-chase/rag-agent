@@ -38,6 +38,8 @@ public class QaCacheService {
 
     private static final Logger log = LoggerFactory.getLogger(QaCacheService.class);
 
+    // 与 Python app/services/query_rewrite_service.py 的追问判定规则保持同步：
+    // 故意保留在 Java 侧本地执行，使 80%+ 单轮独立问题直接命中 Redis 热点缓存，零 HTTP RPC 调 Python。
     private static final Pattern FOLLOWUP_PRONOUN_RE = Pattern.compile(
             "(它们|他们|她们|这个|这些|这种|这项|这里|那个|那些|那种|那项|那里|前者|后者|两者|以上|上述|上面|前面|刚才|刚刚|同样|顺便|接着|继续|它|他|她|该|此)"
     );
@@ -242,7 +244,7 @@ public class QaCacheService {
             String raw = canonicalMapper.writeValueAsString(tail);
             return md5Hex(raw).substring(0, 12);
         } catch (JsonProcessingException ex) {
-            return md5Hex(tail.toString()).substring(0, 12);
+            throw new IllegalStateException("Failed to serialize canonical history fingerprint", ex);
         }
     }
 

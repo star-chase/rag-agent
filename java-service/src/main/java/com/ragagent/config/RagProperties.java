@@ -13,7 +13,11 @@ public class RagProperties {
     public static final String FORBIDDEN_DEV_INTERNAL_TOKEN = "rag-internal-dev-token";
     public static final int MIN_INTERNAL_TOKEN_LENGTH = 32;
     public static final int MIN_INTERNAL_TOKEN_UNIQUE_CHARS = 8;
+    public static final int MIN_JWT_SECRET_LENGTH = 32;
+    public static final int MIN_JWT_SECRET_UNIQUE_CHARS = 8;
     private static final Set<String> TEST_ENVS = Set.of("test");
+    private static final Set<String> DEV_ENVS = Set.of("dev", "development", "local", "test");
+    private static final Set<String> FORBIDDEN_JWT_SECRETS = Set.of(DEFAULT_DEV_JWT_SECRET, "please-change-me");
 
     private String env = "dev";
     private String apiV1Prefix = "/api/v1";
@@ -43,6 +47,21 @@ public class RagProperties {
                             + " 字符且包含至少 " + MIN_INTERNAL_TOKEN_UNIQUE_CHARS
                             + " 个不同字符；可用 openssl rand -hex 32 生成）"
             );
+        }
+        if (!DEV_ENVS.contains(envName)) {
+            String jwtSecret = (jwt != null && jwt.getSecret() != null) ? jwt.getSecret().trim() : "";
+            long jwtDistinct = jwtSecret.chars().distinct().count();
+            if (jwtSecret.isEmpty()
+                    || FORBIDDEN_JWT_SECRETS.contains(jwtSecret.toLowerCase(Locale.ROOT))
+                    || jwtSecret.length() < MIN_JWT_SECRET_LENGTH
+                    || jwtDistinct < MIN_JWT_SECRET_UNIQUE_CHARS) {
+                throw new IllegalStateException(
+                        "非开发环境（ENV=" + env + "）必须配置足够强的 JWT_SECRET"
+                                + "（不可为空或默认占位符，长度至少 " + MIN_JWT_SECRET_LENGTH
+                                + " 字符且包含至少 " + MIN_JWT_SECRET_UNIQUE_CHARS
+                                + " 个不同字符；可用 openssl rand -hex 32 生成）"
+                );
+            }
         }
     }
 

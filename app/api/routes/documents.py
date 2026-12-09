@@ -1,5 +1,5 @@
 """文档路由：上传 / 列表 / 详情 / 删除 / 状态。"""
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
+from fastapi import APIRouter, Depends, File, HTTPException, Response, UploadFile, status
 from loguru import logger
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -26,6 +26,7 @@ MAX_UPLOAD_SIZE = 10 * 1024 * 1024  # 10MB
 )
 async def upload_document(
     kb_id: int,
+    response: Response,
     file: UploadFile = File(...),
     kb: KnowledgeBase = Depends(get_owned_knowledge_base),
     db: AsyncSession = Depends(get_db),
@@ -69,12 +70,57 @@ async def upload_document(
             logger.warning("cleanup orphan upload failed for key={}: {}", storage_key, cleanup_exc)
         raise
 
-    # 投递异步任务；本地调试（always_eager）时直接 await，避免事件循环嵌套
-    if settings.celery_task_always_eager:
-        await process_document(doc.id)
-    else:
-        process_document_task.delay(doc.id)
+    # 投递异步任务；本地调试（always_eager）时直接 await，避免事件循环嵌套；
+    # 若调度失败则将已落库文档标为 failed 并返回 202，客户端可通过 /documents/{id}/retry 重试而非重复上传
+    await _dispatch_ingest_or_mark_failed(db, doc, response, default_status=status.HTTP_201_CREATED)
+    return doc
 
+
+async def _dispatch_ingest_or_mark_failed(
+    db: AsyncSession,
+    doc: Document,
+    response: Response | None,
+    *,
+    default_status: int,
+) -> None:
+    try:
+        if settings.celery_task_always_eager:
+            await process_document(doc.id)
+            await db.refresh(doc)
+        else:
+            process_document_task.delay(doc.id)
+        if response is not None:
+            response.status_code = default_status
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("dispatch ingest failed for doc_id={}: {}", doc.id, exc)
+        await db.refresh(doc)
+        if doc.status != "failed":
+            doc.status = "failed"
+            doc.error_message = str(exc)[:1000]
+            await db.commit()
+        if response is not None:
+            response.status_code = status.HTTP_202_ACCEPTED
+
+
+@router.post("/documents/{doc_id}/retry", response_model=DocumentOut)
+async def retry_document_ingest(
+    response: Response,
+    doc: Document = Depends(get_owned_document),
+    db: AsyncSession = Depends(get_db),
+) -> Document:
+    """重试失败状态的文档摄入。"""
+    if doc.status != "failed":
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="仅失败状态的文档支持重试摄入")
+    doc.status = "pending"
+    doc.error_message = None
+    await db.commit()
+
+    await _dispatch_ingest_or_mark_failed(
+        db,
+        doc,
+        response,
+        default_status=status.HTTP_200_OK if settings.celery_task_always_eager else status.HTTP_202_ACCEPTED,
+    )
     return doc
 
 

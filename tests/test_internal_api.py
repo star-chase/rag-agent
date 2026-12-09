@@ -258,6 +258,7 @@ async def test_verify_internal_token_fails_closed_when_empty(
 def test_non_test_requires_strong_internal_api_token(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("TESTING", raising=False)
     monkeypatch.delenv("INTERNAL_API_TOKEN", raising=False)
+    monkeypatch.delenv("JWT_SECRET", raising=False)
 
     # N1: 即使 ENV=dev，配置旧默认令牌或弱令牌也直接被拒绝；空值在 HTTP 启动 require_strong_internal_api_token 时同样被拒绝
     for bad_token in ("rag-internal-dev-token", "short-token-1234", "a" * 40):
@@ -268,16 +269,34 @@ def test_non_test_requires_strong_internal_api_token(monkeypatch: pytest.MonkeyP
     with pytest.raises(ValueError, match="INTERNAL_API_TOKEN"):
         dev_empty.require_strong_internal_api_token()
 
+    strong_jwt = "prod-jwt-secret-key-0123456789abcdef"
     for bad_token in ("", "   ", "rag-internal-dev-token", "short-token-1234", "a" * 40):
         with pytest.raises(ValidationError):
-            Settings(_env_file=None, env="prod", internal_api_token=bad_token)
+            Settings(_env_file=None, env="prod", internal_api_token=bad_token, jwt_secret=strong_jwt)
+
+    # N11: 即使设置 TESTING=1，在 ENV=prod 下也绝不能跳过强密钥校验
+    monkeypatch.setenv("TESTING", "1")
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, env="prod", internal_api_token="rag-internal-dev-token", jwt_secret=strong_jwt)
+
+    # N4: 非开发环境也拒绝默认占位符或弱 JWT_SECRET
+    for bad_jwt in ("", DEFAULT_DEV_JWT_SECRET, "please-change-me", "short-jwt-key", "z" * 40):
+        with pytest.raises(ValidationError):
+            Settings(
+                _env_file=None,
+                env="prod",
+                internal_api_token="prod-internal-secret-9f8e7d6c5b4a3210",
+                jwt_secret=bad_jwt,
+            )
 
     strong_cfg = Settings(
         _env_file=None,
         env="prod",
         internal_api_token="prod-internal-secret-9f8e7d6c5b4a3210",
+        jwt_secret=strong_jwt,
     )
     strong_cfg.require_strong_internal_api_token()
+    strong_cfg.require_strong_jwt_secret()
     assert strong_cfg.internal_api_token == "prod-internal-secret-9f8e7d6c5b4a3210"
 
 

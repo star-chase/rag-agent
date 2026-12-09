@@ -7,8 +7,11 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Map;
+import java.util.OptionalInt;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.springframework.core.env.MapPropertySource;
+import org.springframework.mock.env.MockEnvironment;
 
 class DotenvEnvironmentPostProcessorTest {
 
@@ -38,5 +41,39 @@ class DotenvEnvironmentPostProcessorTest {
 
         Path subDir = Files.createDirectory(tmpDir.resolve("java-service"));
         assertThat(DotenvEnvironmentPostProcessor.locateDotenv(subDir)).isEqualTo(envFile);
+    }
+
+    @Test
+    void extractsAndAppliesRedisDatabaseFromRedisUrlWithoutOverridingExplicitConfig() {
+        assertThat(DotenvEnvironmentPostProcessor.extractRedisDatabase("redis://localhost:6379/15"))
+                .isEqualTo(OptionalInt.of(15));
+        assertThat(DotenvEnvironmentPostProcessor.extractRedisDatabase("rediss://:secret@redis.internal:6380/2?timeout=5s"))
+                .isEqualTo(OptionalInt.of(2));
+        assertThat(DotenvEnvironmentPostProcessor.extractRedisDatabase("redis://localhost:6379"))
+                .isEmpty();
+        assertThat(DotenvEnvironmentPostProcessor.extractRedisDatabase("redis://localhost:6379/"))
+                .isEmpty();
+        assertThat(DotenvEnvironmentPostProcessor.extractRedisDatabase("redis://localhost:6379/not-a-db"))
+                .isEmpty();
+
+        MockEnvironment envFromUrl = new MockEnvironment()
+                .withProperty("spring.data.redis.url", "redis://localhost:6379/11");
+        DotenvEnvironmentPostProcessor.applyRedisDatabaseFromUrl(envFromUrl);
+        assertThat(envFromUrl.getProperty("spring.data.redis.database", Integer.class)).isEqualTo(11);
+
+        MockEnvironment envExplicit = new MockEnvironment()
+                .withProperty("spring.data.redis.url", "redis://localhost:6379/11")
+                .withProperty("spring.data.redis.database", "3");
+        DotenvEnvironmentPostProcessor.applyRedisDatabaseFromUrl(envExplicit);
+        assertThat(envExplicit.getProperty("spring.data.redis.database", Integer.class)).isEqualTo(3);
+
+        MockEnvironment envExplicitUpper = new MockEnvironment();
+        envExplicitUpper.getPropertySources().addFirst(new MapPropertySource("env", Map.of(
+                "REDIS_URL", "redis://localhost:6379/11",
+                "SPRING_DATA_REDIS_DATABASE", "4"
+        )));
+        DotenvEnvironmentPostProcessor.applyRedisDatabaseFromUrl(envExplicitUpper);
+        assertThat(envExplicitUpper.getPropertySources().contains(DotenvEnvironmentPostProcessor.REDIS_DB_PROPERTY_SOURCE_NAME))
+                .isFalse();
     }
 }

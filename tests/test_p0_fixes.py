@@ -365,7 +365,7 @@ async def test_upload_document_cleans_up_orphan_file_when_commit_fails(monkeypat
     import io
 
     import pytest
-    from fastapi import UploadFile
+    from fastapi import Response, UploadFile
 
     from app.api.routes import documents as doc_routes
     from app.db.models import KnowledgeBase
@@ -402,7 +402,7 @@ async def test_upload_document_cleans_up_orphan_file_when_commit_fails(monkeypat
     upload = UploadFile(filename="orphan.md", file=io.BytesIO(b"# orphan"))
 
     with pytest.raises(RuntimeError, match="simulated upload commit failure"):
-        await doc_routes.upload_document(kb_id=77, file=upload, kb=fake_kb, db=fake_db)
+        await doc_routes.upload_document(kb_id=77, response=Response(), file=upload, kb=fake_kb, db=fake_db)
 
     assert fake_db.rolled_back is True
     assert len(uploaded_keys) == 1
@@ -473,3 +473,67 @@ async def test_get_history_returns_only_latest_ten_in_chronological_order(client
     history = await chat_service.get_history(db_session, conv)
     assert len(history) == 10
     assert [h["content"] for h in history] == [f"msg-{i}" for i in range(6, 16)]
+
+
+async def test_upload_dispatch_failure_returns_202_and_retry_succeeds(client, auth_headers, monkeypatch):
+    """N10: 文档落库后触发摄入失败返回 202 + failed，用户可通过 /documents/{id}/retry 重试而非重复上传。"""
+    from app.api.routes import documents as doc_routes
+
+    kb_id = (
+        await client.post("/api/v1/knowledge-bases", json={"name": "n10-retry-kb"}, headers=auth_headers)
+    ).json()["id"]
+
+    real_process = doc_routes.process_document
+    should_fail = True
+
+    async def flaky_process(doc_id: int) -> None:
+        if should_fail:
+            raise RuntimeError("simulated ingest dispatch error")
+        await real_process(doc_id)
+
+    monkeypatch.setattr(doc_routes, "process_document", flaky_process)
+
+    upload_resp = await client.post(
+        f"/api/v1/knowledge-bases/{kb_id}/documents",
+        headers=auth_headers,
+        files={"file": ("retry.md", "# 重试文档\n\n测试重试摄入。".encode(), "text/markdown")},
+    )
+    assert upload_resp.status_code == 202
+    doc = upload_resp.json()
+    assert doc["status"] == "failed"
+    assert "simulated ingest dispatch error" in (doc["error_message"] or "")
+
+    # 修复故障后调用重试接口成功变为 ready
+    should_fail = False
+    retry_resp = await client.post(f"/api/v1/documents/{doc['id']}/retry", headers=auth_headers)
+    assert retry_resp.status_code == 200
+    retried = retry_resp.json()
+    assert retried["status"] == "ready"
+    assert retried["error_message"] is None
+    assert retried["chunk_count"] >= 1
+
+    # 已 ready 文档再次调用 retry 返回 409
+    again_resp = await client.post(f"/api/v1/documents/{doc['id']}/retry", headers=auth_headers)
+    assert again_resp.status_code == 409
+
+
+def test_alembic_migrations_cover_parent_chunks_and_jieba_index():
+    """N16: Alembic 迁移链保持单头且包含 parent_chunks、chunks.parent_id 与 pg_jieba GIN 索引。"""
+    from pathlib import Path
+
+    from alembic.config import Config
+    from alembic.script import ScriptDirectory
+
+    root = Path(__file__).resolve().parents[1]
+    script = ScriptDirectory.from_config(Config(str(root / "alembic.ini")))
+    heads = script.get_heads()
+    assert heads == ["a8c4e2f91b30"]
+
+    head_rev = script.get_revision(heads[0])
+    assert head_rev is not None
+    assert head_rev.down_revision == "17925b6e1dbf"
+    src = Path(head_rev.path).read_text(encoding="utf-8")
+    assert "parent_chunks" in src
+    assert "parent_id" in src
+    assert "pg_jieba" in src
+    assert "idx_chunks_content_jieba" in src

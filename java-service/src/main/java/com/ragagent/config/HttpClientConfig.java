@@ -4,7 +4,7 @@ import io.netty.channel.ChannelOption;
 import java.time.Duration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
-import org.springframework.http.client.SimpleClientHttpRequestFactory;
+import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.http.client.reactive.ReactorClientHttpConnector;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.reactive.function.client.WebClient;
@@ -15,8 +15,10 @@ public class HttpClientConfig {
 
     @Bean("pythonRestClient")
     public RestClient pythonRestClient(RestClient.Builder builder, RagProperties properties) {
-        SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
-        factory.setConnectTimeout(Duration.ofSeconds(properties.getAi().getConnectTimeoutSeconds()));
+        java.net.http.HttpClient jdkClient = java.net.http.HttpClient.newBuilder()
+                .connectTimeout(Duration.ofSeconds(properties.getAi().getConnectTimeoutSeconds()))
+                .build();
+        JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory(jdkClient);
         factory.setReadTimeout(Duration.ofSeconds(properties.getAi().getReadTimeoutSeconds()));
         return builder
                 .baseUrl(properties.getAi().getBaseUrl())

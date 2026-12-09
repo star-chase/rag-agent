@@ -3,14 +3,18 @@ package com.ragagent.security;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ragagent.common.ApiException;
 import com.ragagent.config.RagProperties;
+import com.ragagent.entity.UserEntity;
 import com.ragagent.storage.StorageService;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
 import org.springframework.mock.web.MockFilterChain;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
+import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder.BCryptVersion;
 
 class AuthCryptoCompatibilityTest {
 
@@ -19,12 +23,19 @@ class AuthCryptoCompatibilityTest {
             "$2b$12$4cnBTRsWGtC9mUyEmC1HZOAnd5ARkL.PRfq2/3fMeoTJrDu1nV7Ua";
 
     @Test
-    void bcryptVerifiesPythonGeneratedHashAndJavaHash() {
+    void bcryptVerifiesPython2bLegacy2aAndJavaGeneratedHashes() {
         PasswordService service = new PasswordService();
         assertThat(service.verify("demo12345", PYTHON_BCRYPT_HASH)).isTrue();
         assertThat(service.verify("wrong-pass", PYTHON_BCRYPT_HASH)).isFalse();
 
+        // N13: 兼容旧版 Java 生成的 $2a$12$ 哈希与当前统一的 $2b$12$ 哈希
+        String legacy2aHash = new BCryptPasswordEncoder(BCryptVersion.$2A, 12).encode("legacy12345");
+        assertThat(legacy2aHash).startsWith("$2a$12$");
+        assertThat(service.verify("legacy12345", legacy2aHash)).isTrue();
+        assertThat(service.verify("wrong-pass", legacy2aHash)).isFalse();
+
         String javaHash = service.hash("password123");
+        assertThat(javaHash).startsWith("$2b$12$");
         assertThat(service.verify("password123", javaHash)).isTrue();
         assertThat(service.verify("password124", javaHash)).isFalse();
     }
@@ -88,10 +99,41 @@ class AuthCryptoCompatibilityTest {
         devStrong.getAi().setInternalToken("dev-strong-internal-secret-9f8e7d6c5b4a");
         devStrong.validateSecurityConfig();
 
+        // N4: 非开发环境（prod/staging）也拒绝默认或弱 JWT_SECRET
+        RagProperties prodDefaultJwt = new RagProperties();
+        prodDefaultJwt.setEnv("prod");
+        prodDefaultJwt.getAi().setInternalToken("prod-internal-secret-9f8e7d6c5b4a3210");
+        assertThatThrownBy(prodDefaultJwt::validateSecurityConfig)
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("JWT_SECRET");
+
+        RagProperties stagingShortJwt = new RagProperties();
+        stagingShortJwt.setEnv("staging");
+        stagingShortJwt.getAi().setInternalToken("prod-internal-secret-9f8e7d6c5b4a3210");
+        stagingShortJwt.getJwt().setSecret("too-short-jwt");
+        assertThatThrownBy(stagingShortJwt::validateSecurityConfig)
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("JWT_SECRET");
+
         RagProperties prodStrong = new RagProperties();
         prodStrong.setEnv("prod");
         prodStrong.getAi().setInternalToken("prod-internal-secret-9f8e7d6c5b4a3210");
+        prodStrong.getJwt().setSecret("prod-jwt-secret-key-0123456789abcdef");
         prodStrong.validateSecurityConfig();
+    }
+
+    @Test
+    void userEntityIgnoresHashedPasswordDuringJsonSerialization() throws Exception {
+        UserEntity user = new UserEntity();
+        user.setId(7L);
+        user.setEmail("safe@example.com");
+        user.setName("SafeUser");
+        user.setHashedPassword("$2b$12$secret-hash-must-not-leak");
+
+        String json = new ObjectMapper().writeValueAsString(user);
+        assertThat(json).contains("safe@example.com");
+        assertThat(json).doesNotContain("secret-hash-must-not-leak");
+        assertThat(json).doesNotContain("hashedPassword");
     }
 
     @Test

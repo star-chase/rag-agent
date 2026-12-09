@@ -2,6 +2,7 @@ package com.ragagent.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.ragagent.common.ApiException;
+import com.ragagent.common.TransactionHooks;
 import com.ragagent.dto.KnowledgeBaseDtos.KnowledgeBaseCreateRequest;
 import com.ragagent.dto.KnowledgeBaseDtos.KnowledgeBaseOut;
 import com.ragagent.dto.KnowledgeBaseDtos.KnowledgeBaseUpdateRequest;
@@ -16,8 +17,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.transaction.support.TransactionSynchronization;
-import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 @Service
 public class KnowledgeBaseService {
@@ -94,7 +93,7 @@ public class KnowledgeBaseService {
         List<String> rawKeys = documentMapper.findStorageKeysByKbId(targetKbId);
         List<String> storageKeys = rawKeys == null ? List.of() : new ArrayList<>(rawKeys);
         knowledgeBaseMapper.deleteById(targetKbId);
-        runAfterCommit(() -> {
+        TransactionHooks.afterCommit(() -> {
             for (String key : storageKeys) {
                 deleteStorageQuietly(key);
             }
@@ -110,19 +109,6 @@ public class KnowledgeBaseService {
             storageService.delete(storageKey);
         } catch (RuntimeException ex) {
             log.warn("Failed to delete storage object {} after commit: {}", storageKey, ex.getMessage());
-        }
-    }
-
-    private static void runAfterCommit(Runnable action) {
-        if (TransactionSynchronizationManager.isSynchronizationActive()) {
-            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-                @Override
-                public void afterCommit() {
-                    action.run();
-                }
-            });
-        } else {
-            action.run();
         }
     }
 }

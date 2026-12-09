@@ -3,6 +3,7 @@ package com.ragagent.service;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.ragagent.client.PythonAiClient;
 import com.ragagent.common.ApiException;
+import com.ragagent.common.TransactionHooks;
 import com.ragagent.dto.DocumentDtos.ChunkOut;
 import com.ragagent.dto.DocumentDtos.DocumentOut;
 import com.ragagent.dto.DocumentDtos.DocumentStatusOut;
@@ -18,8 +19,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.transaction.support.TransactionSynchronization;
-import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -109,17 +108,46 @@ public class DocumentService {
             throw ex;
         }
 
+        return DocumentOut.from(dispatchIngestAndResolve(doc, ownerId));
+    }
+
+    public DocumentOut retryIngest(Long docId, Long ownerId) {
+        DocumentEntity doc = requireOwnedDocument(docId, ownerId);
+        if (!DocumentEntity.STATUS_FAILED.equals(doc.getStatus())) {
+            throw ApiException.conflict("仅失败状态的文档支持重试摄入");
+        }
+        DocumentEntity reset = transactionTemplate.execute(status -> {
+            DocumentEntity current = documentMapper.selectById(doc.getId());
+            if (current == null) {
+                throw ApiException.notFound("文档不存在");
+            }
+            if (!DocumentEntity.STATUS_FAILED.equals(current.getStatus())) {
+                throw ApiException.conflict("仅失败状态的文档支持重试摄入");
+            }
+            current.setStatus(DocumentEntity.STATUS_PENDING);
+            current.setErrorMessage(null);
+            documentMapper.updateById(current);
+            return current;
+        });
+        if (reset == null) {
+            throw ApiException.notFound("文档不存在");
+        }
+        return DocumentOut.from(dispatchIngestAndResolve(reset, ownerId));
+    }
+
+    private DocumentEntity dispatchIngestAndResolve(DocumentEntity doc, Long ownerId) {
         try {
             IngestResponse ingestResp = pythonAiClient.triggerIngest(doc.getId(), ownerId, null);
             if (ingestResp != null && "sync".equalsIgnoreCase(ingestResp.mode())) {
                 DocumentEntity refreshed = documentMapper.selectById(doc.getId());
                 if (refreshed != null) {
-                    return DocumentOut.from(refreshed);
+                    return refreshed;
                 }
             }
+            return doc;
         } catch (RuntimeException ex) {
             log.error("Failed to dispatch ingest for doc_id={}: {}", doc.getId(), ex.getMessage());
-            transactionTemplate.executeWithoutResult(status -> {
+            DocumentEntity failedDoc = transactionTemplate.execute(status -> {
                 DocumentEntity failed = documentMapper.selectById(doc.getId());
                 if (failed != null && DocumentEntity.STATUS_PENDING.equals(failed.getStatus())) {
                     failed.setStatus(DocumentEntity.STATUS_FAILED);
@@ -127,10 +155,15 @@ public class DocumentService {
                     failed.setErrorMessage(err.length() > 1000 ? err.substring(0, 1000) : err);
                     documentMapper.updateById(failed);
                 }
+                return failed;
             });
-            throw ex;
+            if (failedDoc != null) {
+                return failedDoc;
+            }
+            doc.setStatus(DocumentEntity.STATUS_FAILED);
+            doc.setErrorMessage(ex.getMessage() != null ? ex.getMessage() : "触发 AI 摄入失败");
+            return doc;
         }
-        return DocumentOut.from(doc);
     }
 
     public List<DocumentOut> listDocuments(Long kbId, Long ownerId) {
@@ -172,7 +205,7 @@ public class DocumentService {
         Long kbId = doc.getKnowledgeBaseId();
         String storageKey = doc.getStorageKey();
         documentMapper.deleteById(doc.getId());
-        runAfterCommit(() -> {
+        TransactionHooks.afterCommit(() -> {
             deleteStorageQuietly(storageKey);
             qaCacheService.invalidateKbCache(kbId);
         });
@@ -186,19 +219,6 @@ public class DocumentService {
             storageService.delete(storageKey);
         } catch (RuntimeException ex) {
             log.warn("Failed to delete storage object {} after commit: {}", storageKey, ex.getMessage());
-        }
-    }
-
-    private static void runAfterCommit(Runnable action) {
-        if (TransactionSynchronizationManager.isSynchronizationActive()) {
-            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-                @Override
-                public void afterCommit() {
-                    action.run();
-                }
-            });
-        } else {
-            action.run();
         }
     }
 }

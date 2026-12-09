@@ -10,6 +10,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.request;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -289,5 +290,86 @@ class RagApiIntegrationTest {
         mockMvc.perform(delete("/api/v1/knowledge-bases/" + kbId)
                         .header(HttpHeaders.AUTHORIZATION, tokenA))
                 .andExpect(status().isNoContent());
+    }
+
+    @Test
+    void uploadIngestDispatchFailureReturns202FailedAndSupportsRetryAndMcpProxy() throws Exception {
+        String tokenA = registerAndLogin("retry-alice@example.com", "RetryAlice");
+        String tokenB = registerAndLogin("retry-bob@example.com", "RetryBob");
+
+        MvcResult kbRes = mockMvc.perform(post("/api/v1/knowledge-bases")
+                        .header(HttpHeaders.AUTHORIZATION, tokenA)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"name":"重试测试库","description":"N10"}
+                                """))
+                .andExpect(status().isCreated())
+                .andReturn();
+        long kbId = objectMapper.readTree(kbRes.getResponse().getContentAsString()).get("id").asLong();
+
+        // N10: 上游摄入调度失败时，不返回 502，而是返回 202 + status=failed，防止用户重传产生重复文档
+        mockAiServer.enqueue(new MockResponse()
+                .setResponseCode(500)
+                .setHeader("Content-Type", "application/json")
+                .setBody("{\"detail\":\"broker temporarily down\"}"));
+
+        MockMultipartFile mdFile = new MockMultipartFile(
+                "file", "retry-doc.md", "text/markdown", "# 重试测试\n内容。".getBytes(StandardCharsets.UTF_8)
+        );
+        MvcResult uploadRes = mockMvc.perform(multipart("/api/v1/knowledge-bases/" + kbId + "/documents")
+                        .file(mdFile)
+                        .header(HttpHeaders.AUTHORIZATION, tokenA))
+                .andExpect(status().isAccepted())
+                .andExpect(jsonPath("$.status").value("failed"))
+                .andExpect(jsonPath("$.error_message").isNotEmpty())
+                .andReturn();
+        long docId = objectMapper.readTree(uploadRes.getResponse().getContentAsString()).get("id").asLong();
+
+        // 跨租户重试返回 404
+        mockMvc.perform(post("/api/v1/documents/" + docId + "/retry")
+                        .header(HttpHeaders.AUTHORIZATION, tokenB))
+                .andExpect(status().isNotFound());
+
+        // 原用户重试成功：重新触发摄入并回到 pending（202）
+        mockAiServer.enqueue(new MockResponse()
+                .setHeader("Content-Type", "application/json")
+                .setBody("""
+                        {"document_id": %d, "mode": "async", "status": "queued", "task_id": "t-retry", "chunk_count": 0}
+                        """.formatted(docId)));
+        mockMvc.perform(post("/api/v1/documents/" + docId + "/retry")
+                        .header(HttpHeaders.AUTHORIZATION, tokenA))
+                .andExpect(status().isAccepted())
+                .andExpect(jsonPath("$.status").value("pending"))
+                .andExpect(jsonPath("$.error_message").doesNotExist());
+
+        // 非 failed 状态下重复重试返回 409
+        mockMvc.perform(post("/api/v1/documents/" + docId + "/retry")
+                        .header(HttpHeaders.AUTHORIZATION, tokenA))
+                .andExpect(status().isConflict());
+
+        // S9: MCP Proxy 透传 200 JSON-RPC 与 401 WWW-Authenticate
+        mockAiServer.enqueue(new MockResponse()
+                .setResponseCode(200)
+                .setHeader("Content-Type", "application/json")
+                .setHeader("MCP-Protocol-Version", "2025-03-26")
+                .setBody("{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"tools\":[]}}"));
+        mockMvc.perform(post("/mcp")
+                        .header(HttpHeaders.AUTHORIZATION, tokenA)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.result.tools").isArray());
+
+        mockAiServer.enqueue(new MockResponse()
+                .setResponseCode(401)
+                .setHeader("Content-Type", "application/json")
+                .setHeader(HttpHeaders.WWW_AUTHENTICATE, "Bearer error=\"invalid_token\"")
+                .setBody("{\"detail\":\"无效或过期的令牌\"}"));
+        mockMvc.perform(post("/mcp")
+                        .header(HttpHeaders.AUTHORIZATION, "Bearer invalid")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(header().string(HttpHeaders.WWW_AUTHENTICATE, "Bearer error=\"invalid_token\""));
     }
 }

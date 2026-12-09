@@ -10,7 +10,11 @@ RUN mvn -B -DskipTests package
 FROM eclipse-temurin:21-jre-alpine
 WORKDIR /app
 
-COPY --from=builder /build/target/rag-business.jar /app/rag-business.jar
+RUN addgroup -S appgroup && adduser -S appuser -G appgroup
+
+COPY --from=builder --chown=appuser:appgroup /build/target/rag-business.jar /app/rag-business.jar
+
+USER appuser
 
 EXPOSE 8080
 
