@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.PropertyNamingStrategies;
 import com.ragagent.common.ApiException;
+import com.ragagent.config.HttpClientConfig;
 import com.ragagent.config.RagProperties;
 import com.ragagent.dto.InternalAiDtos.IngestResponse;
 import com.ragagent.dto.InternalAiDtos.RagAskRequest;
@@ -178,5 +179,30 @@ class PythonAiClientTest {
                 .isInstanceOf(ApiException.class)
                 .extracting("status")
                 .isEqualTo(HttpStatus.BAD_GATEWAY);
+    }
+
+    @Test
+    void httpClientConfigForcesHttp11WithoutH2cUpgradeHeaders() throws InterruptedException {
+        server.enqueue(new MockResponse()
+                .setResponseCode(200)
+                .setHeader("Content-Type", "application/json")
+                .setBody("{\"ok\":true}"));
+
+        RagProperties props = new RagProperties();
+        props.getAi().setBaseUrl(server.url("/").toString());
+        RestClient configured = new HttpClientConfig().pythonRestClient(RestClient.builder(), props);
+
+        String body = configured.post()
+                .uri("/internal/v1/rag/ask")
+                .header("Content-Type", "application/json")
+                .body("{\"kb_id\":1,\"user_id\":1,\"question\":\"hi\"}")
+                .retrieve()
+                .body(String.class);
+
+        assertThat(body).isEqualTo("{\"ok\":true}");
+        RecordedRequest recorded = server.takeRequest();
+        assertThat(recorded.getRequestLine()).endsWith("HTTP/1.1");
+        assertThat(recorded.getHeader("Upgrade")).isNull();
+        assertThat(recorded.getHeader("HTTP2-Settings")).isNull();
     }
 }

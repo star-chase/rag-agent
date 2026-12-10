@@ -62,6 +62,7 @@ async def upload_document(
         db.add(doc)
         await db.flush()
         await db.commit()  # 先提交，让异步任务/新会话能看到该文档
+        await db.refresh(doc)
     except Exception:
         await db.rollback()
         try:
@@ -98,6 +99,7 @@ async def _dispatch_ingest_or_mark_failed(
             doc.status = "failed"
             doc.error_message = str(exc)[:1000]
             await db.commit()
+            await db.refresh(doc)
         if response is not None:
             response.status_code = status.HTTP_202_ACCEPTED
 
@@ -114,6 +116,7 @@ async def retry_document_ingest(
     doc.status = "pending"
     doc.error_message = None
     await db.commit()
+    await db.refresh(doc)
 
     await _dispatch_ingest_or_mark_failed(
         db,

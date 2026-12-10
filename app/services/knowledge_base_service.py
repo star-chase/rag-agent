@@ -61,6 +61,7 @@ async def update_knowledge_base(
     if data.description is not None:
         kb.description = data.description
     await db.flush()
+    await db.refresh(kb)
     return kb
 
 

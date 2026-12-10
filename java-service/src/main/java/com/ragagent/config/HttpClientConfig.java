@@ -15,7 +15,10 @@ public class HttpClientConfig {
 
     @Bean("pythonRestClient")
     public RestClient pythonRestClient(RestClient.Builder builder, RagProperties properties) {
+        // 显式锁定 HTTP/1.1：JDK HttpClient 默认优先 HTTP/2，对明文 http 会发 Upgrade: h2c，
+        // 而 Python uvicorn/h11 不支持 h2c 升级，会直接返回 400 Bad Request。
         java.net.http.HttpClient jdkClient = java.net.http.HttpClient.newBuilder()
+                .version(java.net.http.HttpClient.Version.HTTP_1_1)
                 .connectTimeout(Duration.ofSeconds(properties.getAi().getConnectTimeoutSeconds()))
                 .build();
         JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory(jdkClient);

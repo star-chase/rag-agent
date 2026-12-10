@@ -514,6 +514,7 @@ async def persist_document_chunks(
 async def process_document(doc_id: int, session_factory=None) -> None:
     """执行单篇文档的完整摄入流程（由 Celery worker 异步调用）。"""
     factory = session_factory or AsyncSessionLocal
+    kb_id: int | None = None
     async with factory() as db:
         doc = await db.get(Document, doc_id)
         if doc is None:
@@ -548,15 +549,27 @@ async def process_document(doc_id: int, session_factory=None) -> None:
                 chunk_count,
                 settings.chunk_strategy,
             )
-            from app.services.chat_service import invalidate_kb_cache
-
-            await invalidate_kb_cache(kb_id)
         except Exception as exc:  # noqa: BLE001
-            doc.status = DOC_STATUS_FAILED
-            doc.error_message = str(exc)[:1000]
-            await db.commit()
-            logger.error("document {} failed: {}", doc.id, exc)
+            try:
+                await db.rollback()
+                failed_doc = await db.get(Document, doc_id)
+                if failed_doc is not None:
+                    failed_doc.status = DOC_STATUS_FAILED
+                    failed_doc.error_message = str(exc)[:1000]
+                    await db.commit()
+            except Exception as mark_exc:  # noqa: BLE001 回滚或回写失败状态出错只记日志，不掩盖原始异常
+                logger.error("document {} mark failed error: {}", doc_id, mark_exc)
+                try:
+                    await db.rollback()
+                except Exception:  # noqa: BLE001
+                    pass
+            logger.error("document {} failed: {}", doc_id, exc)
             raise
+
+    if kb_id is not None:
+        from app.services.chat_service import invalidate_kb_cache
+
+        await invalidate_kb_cache(kb_id)
 
 
 def make_storage_key(kb_id: int, filename: str) -> str:

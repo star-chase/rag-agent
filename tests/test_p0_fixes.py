@@ -516,6 +516,15 @@ async def test_upload_dispatch_failure_returns_202_and_retry_succeeds(client, au
     again_resp = await client.post(f"/api/v1/documents/{doc['id']}/retry", headers=auth_headers)
     assert again_resp.status_code == 409
 
+    # PATCH 知识库同样刷新 updated_at 且不会触发 DetachedInstanceError / MissingGreenlet
+    patch_resp = await client.patch(
+        f"/api/v1/knowledge-bases/{kb_id}",
+        json={"name": "n10-retry-kb-renamed"},
+        headers=auth_headers,
+    )
+    assert patch_resp.status_code == 200
+    assert patch_resp.json()["name"] == "n10-retry-kb-renamed"
+
 
 def test_alembic_migrations_cover_parent_chunks_and_jieba_index():
     """N16: Alembic 迁移链保持单头且包含 parent_chunks、chunks.parent_id 与 pg_jieba GIN 索引。"""
