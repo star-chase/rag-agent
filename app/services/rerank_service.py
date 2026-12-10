@@ -10,10 +10,12 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
+from urllib.parse import urlparse
 
 import httpx
 from loguru import logger
@@ -98,6 +100,24 @@ def parse_cross_encoder_response(payload: object, expected: int) -> list[float] 
     return [float(s) for s in scores if s is not None]
 
 
+def _new_rerank_client(api_url: str) -> httpx.AsyncClient:
+    """创建精排 HTTP 客户端：本地地址直连绕过代理；远端地址容忍畸形 NO_PROXY（如 [::1]）。"""
+    host = (urlparse(api_url).hostname or "").lower()
+    if host in ("127.0.0.1", "localhost", "::1"):
+        return httpx.AsyncClient(timeout=settings.rerank_timeout_seconds, trust_env=False)
+    try:
+        return httpx.AsyncClient(timeout=settings.rerank_timeout_seconds, trust_env=True)
+    except httpx.InvalidURL:
+        proxy = (
+            os.environ.get("HTTPS_PROXY")
+            or os.environ.get("https_proxy")
+            or os.environ.get("HTTP_PROXY")
+            or os.environ.get("http_proxy")
+            or None
+        )
+        return httpx.AsyncClient(timeout=settings.rerank_timeout_seconds, trust_env=False, proxy=proxy)
+
+
 async def _cross_encoder_score_batch(query: str, contents: list[str]) -> list[float] | None:
     """调用兼容 /v1/rerank 协议的交叉编码器服务（如 BGE-Reranker / Jina / SiliconFlow）。"""
     api_url = settings.rerank_api_url.strip()
@@ -114,7 +134,7 @@ async def _cross_encoder_score_batch(query: str, contents: list[str]) -> list[fl
         "top_n": len(contents),
     }
     try:
-        async with httpx.AsyncClient(timeout=settings.rerank_timeout_seconds) as client:
+        async with _new_rerank_client(api_url) as client:
             resp = await client.post(api_url, headers=headers, json=body)
             resp.raise_for_status()
             payload = resp.json()

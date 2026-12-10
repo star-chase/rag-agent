@@ -11,7 +11,7 @@ from loguru import logger
 
 from app.config import settings
 
-_TIMEOUT = httpx.Timeout(connect=10.0, read=60.0, write=30.0, pool=10.0)
+_TIMEOUT = httpx.Timeout(connect=15.0, read=60.0, write=30.0, pool=15.0)
 
 
 def _headers() -> dict[str, str]:
@@ -73,20 +73,30 @@ async def _post_embeddings(
     payload: dict,
     client: httpx.AsyncClient | None = None,
 ) -> list[list[float]]:
-    # 直连方舟会超时，跟随 HTTPS_PROXY；对代理偶发 TLS/连接抖动做有限次退避重试。
+    # 直连方舟会超时，跟随 HTTPS_PROXY；对代理偶发 TLS/连接抖动做有限次退避重试，失败后重建新连接。
     owns_client = client is None
     active_client = client or _new_async_client()
+    max_attempts = 8
     try:
-        for attempt in range(3):
+        for attempt in range(max_attempts):
             try:
                 resp = await active_client.post(embedding_endpoint(), json=payload, headers=_headers())
                 resp.raise_for_status()
                 return _check_dim(parse_embedding_batch(resp.json()))
             except (httpx.ConnectError, httpx.TimeoutException, httpx.RemoteProtocolError) as exc:
-                if attempt == 2:
+                if attempt == max_attempts - 1:
                     raise
-                delay = 0.5 * (2**attempt)
-                logger.warning("embedding transport error (attempt {}): {}, retry in {}s", attempt + 1, exc, delay)
+                delay = min(12.0, 1.0 * (1.6**attempt))
+                logger.warning(
+                    "embedding transport error (attempt {}/{}): {}, retry in {:.1f}s",
+                    attempt + 1,
+                    max_attempts,
+                    type(exc).__name__,
+                    delay,
+                )
+                if owns_client:
+                    await active_client.aclose()
+                    active_client = _new_async_client()
                 await asyncio.sleep(delay)
     finally:
         if owns_client:
@@ -97,17 +107,16 @@ async def _post_embeddings(
 async def _embed_batch(texts: list[str]) -> list[list[float]]:
     if uses_multimodal():
         vectors: list[list[float]] = []
-        async with _new_async_client() as client:
-            for index, text in enumerate(texts):
-                payload = {
-                    "model": settings.embedding_model,
-                    "input": [{"type": "text", "text": text}],
-                    "dimensions": settings.embedding_dim,
-                    "encoding_format": "float",
-                }
-                vectors.extend(await _post_embeddings(payload, client=client))
-                if index + 1 < len(texts):
-                    await asyncio.sleep(0.05)
+        for index, text in enumerate(texts):
+            payload = {
+                "model": settings.embedding_model,
+                "input": [{"type": "text", "text": text}],
+                "dimensions": settings.embedding_dim,
+                "encoding_format": "float",
+            }
+            vectors.extend(await _post_embeddings(payload))
+            if index + 1 < len(texts):
+                await asyncio.sleep(0.05)
         return vectors
     return await _post_embeddings({"model": settings.embedding_model, "input": texts})
 

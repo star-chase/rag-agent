@@ -19,3 +19,5 @@ htmlcov/
 java-service/target/
 java-service/.idea/
 *.iml
+# 本地大模型权重（如 BAAI/bge-reranker-v2-m3）不入库
+models/

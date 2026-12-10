@@ -89,7 +89,7 @@ from app.db.models.document import DOC_STATUS_READY, Document  # noqa: E402
 from app.db.models.knowledge_base import KnowledgeBase  # noqa: E402
 from app.db.models.user import User  # noqa: E402
 from app.db.session import AsyncSessionLocal, engine  # noqa: E402
-from app.services import llm_service, rag_service  # noqa: E402
+from app.services import embedding_service, llm_service, rag_service  # noqa: E402
 from app.services.ingest_service import (  # noqa: E402
     chunk_document,
     chunk_document_parent_child,
@@ -97,7 +97,13 @@ from app.services.ingest_service import (  # noqa: E402
     persist_document_chunks,
 )
 from app.services.query_rewrite_service import QueryRewriter  # noqa: E402
-from app.services.rag_service import RetrievedChunk, _keyword_search  # noqa: E402
+from app.services.rag_service import (  # noqa: E402
+    RetrievedChunk,
+    _cosine_similarities,
+    _keyword_search,
+    _min_similarity,
+    _vector_search,
+)
 
 GOLDEN = Path(__file__).with_name("golden")
 CORPUS = GOLDEN / "corpus"
@@ -185,10 +191,12 @@ class QueryResult:
     expected_section: str | None
     ranked_docs: list[str]
     keyword_docs: list[str]
+    vector_docs: list[str]
     no_rewrite_docs: list[str]
     hybrid_latency_ms: float
     no_rewrite_latency_ms: float
     keyword_latency_ms: float
+    vector_latency_ms: float
     rewrite_llm_called: bool = False
     rewrite_applied: bool = False
     rewrite_triggered: bool = False
@@ -312,6 +320,58 @@ async def ensure_test_db() -> None:
     if not exists:
         await conn.execute('CREATE DATABASE "rag_agent_test"')
     await conn.close()
+
+
+def _install_eval_embed_cache() -> tuple[object, object, list[float]]:
+    """可选评测向量缓存：仅缓存真实 Embedding API 返回的确定性向量，避免同一文本在多轮消融中重复触发代理抖动。"""
+    cache_path_raw = os.environ.get("EVAL_CORPUS_EMBED_CACHE", "").strip()
+    orig_embed_texts = embedding_service.embed_texts
+    orig_embed_query = embedding_service.embed_query
+    live_query_latencies: list[float] = []
+    if not cache_path_raw:
+        return orig_embed_texts, orig_embed_query, live_query_latencies
+
+    import hashlib
+
+    cache_path = Path(cache_path_raw)
+    disk_cache: dict[str, list[float]] = {}
+    if cache_path.is_file():
+        try:
+            disk_cache = json.loads(cache_path.read_text(encoding="utf-8"))
+        except Exception:
+            disk_cache = {}
+
+    def _key(text_val: str) -> str:
+        s = get_settings()
+        return hashlib.sha256(f"{s.embedding_model}:{s.embedding_dim}:{text_val}".encode()).hexdigest()
+
+    def _save() -> None:
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        cache_path.write_text(json.dumps(disk_cache), encoding="utf-8")
+
+    async def _cached_embed_texts(texts: list[str]) -> list[list[float]]:
+        keys = [_key(t) for t in texts]
+        missing_idx = [i for i, k in enumerate(keys) if k not in disk_cache]
+        if missing_idx:
+            missing_vecs = await orig_embed_texts([texts[i] for i in missing_idx])
+            for idx, vec in zip(missing_idx, missing_vecs, strict=True):
+                disk_cache[keys[idx]] = vec
+            _save()
+        return [disk_cache[k] for k in keys]
+
+    async def _cached_embed_query(text_val: str) -> list[float]:
+        k = _key(text_val)
+        if k not in disk_cache:
+            t0 = time.perf_counter()
+            vec = await orig_embed_query(text_val)
+            live_query_latencies.append((time.perf_counter() - t0) * 1000)
+            disk_cache[k] = vec
+            _save()
+        return disk_cache[k]
+
+    embedding_service.embed_texts = _cached_embed_texts
+    embedding_service.embed_query = _cached_embed_query
+    return orig_embed_texts, orig_embed_query, live_query_latencies
 
 
 async def seed_corpus(
@@ -469,6 +529,15 @@ async def run_query(
     keyword_hits = await _keyword_search(db, kb_id, effective, top_k * 2)
     keyword_latency = (time.perf_counter() - started) * 1000
 
+    started = time.perf_counter()
+    query_vec = await embedding_service.embed_query(effective)
+    vector_hits = await _vector_search(db, kb_id, query_vec, top_k * 2)
+    min_sim = _min_similarity()
+    if vector_hits and min_sim > 0:
+        sims = await _cosine_similarities(db, [c.id for c in vector_hits], query_vec)
+        vector_hits = [c for c in vector_hits if sims.get(c.id, 0.0) >= min_sim]
+    vector_latency = (time.perf_counter() - started) * 1000
+
     ranked_docs = [
         doc_id_to_filename[doc_id]
         for doc_id in dedup([hit.chunk.document_id for hit in hybrid_hits])
@@ -479,6 +548,9 @@ async def run_query(
     ]
     keyword_docs = [
         doc_id_to_filename[doc_id] for doc_id in dedup([hit.document_id for hit in keyword_hits])
+    ]
+    vector_docs = [
+        doc_id_to_filename[doc_id] for doc_id in dedup([hit.document_id for hit in vector_hits])
     ]
 
     expected_section = query.get("expected_section")
@@ -498,10 +570,12 @@ async def run_query(
         expected_section=expected_section,
         ranked_docs=ranked_docs,
         keyword_docs=keyword_docs,
+        vector_docs=vector_docs,
         no_rewrite_docs=no_rewrite_docs,
         hybrid_latency_ms=hybrid_latency,
         no_rewrite_latency_ms=no_rewrite_latency,
         keyword_latency_ms=keyword_latency,
+        vector_latency_ms=vector_latency,
         rewrite_llm_called=hybrid_res.rewrite_llm_called,
         rewrite_applied=hybrid_res.rewrite_applied,
         rewrite_triggered=hybrid_res.rewrite_applied,
@@ -604,17 +678,30 @@ async def evaluate_rerank_ablation(
     top_k: int,
     real_mode: bool,
     settings,
+    *,
+    strategy: str = "recursive",
+    real_llm: bool = True,
 ) -> list[Metrics]:
-    """对比 rrf 与 llm 精排在全部标准可回答题上的排序质量与延迟开销。"""
+    """对比 rrf / llm / cross_encoder 精排在全部标准可回答题上的排序质量、长文档章节命中与延迟开销。"""
     answerable_std = [q for q in queries if q.get("category", "baseline") != "typo" and q["answerable"]]
     old_mode = settings.rerank_mode
+    old_strategy = settings.chunk_strategy
+    modes: list[tuple[str, str]] = [("rrf", "RRF 融合直出（rrf）")]
+    if real_llm:
+        modes.append(("llm", "LLM 批量打分精排（llm）"))
+    if settings.rerank_api_url.strip():
+        modes.append(("cross_encoder", f"Cross-Encoder 精排（{settings.rerank_model}）"))
+
     rows: list[Metrics] = []
     try:
-        for mode_name, label in (("rrf", "RRF 融合直出（rrf）"), ("llm", "LLM 批量打分精排（llm）")):
+        settings.chunk_strategy = strategy
+        for mode_name, label in modes:
             settings.rerank_mode = mode_name
             docs_list: list[list[str]] = []
             rel_sets: list[set[str]] = []
             latencies: list[float] = []
+            long_doc_hits = 0
+            long_doc_total = 0
             for q in answerable_std:
                 effective = q["question"] if real_mode else " ".join(q["terms"])
                 started = time.perf_counter()
@@ -628,6 +715,11 @@ async def evaluate_rerank_ablation(
                 ]
                 docs_list.append(ranked_docs)
                 rel_sets.append(set(q["relevant"]))
+                if q.get("category") == "long_doc" and q.get("expected_section"):
+                    long_doc_total += 1
+                    top1 = res.chunks[0] if res.chunks else None
+                    if _section_matched(top1, q["expected_section"]):
+                        long_doc_hits += 1
             ordered = sorted(latencies)
             rows.append(
                 Metrics(
@@ -639,10 +731,16 @@ async def evaluate_rerank_ablation(
                     ndcg_5=statistics.mean([ndcg_at(d, r, 5) for d, r in zip(docs_list, rel_sets, strict=True)]),
                     p50_ms=statistics.median(ordered) if ordered else 0.0,
                     p95_ms=ordered[max(0, math.ceil(0.95 * len(ordered)) - 1)] if ordered else 0.0,
+                    detail={
+                        "mode": mode_name,
+                        "strategy": strategy,
+                        "long_doc_section_hit": (long_doc_hits / long_doc_total) if long_doc_total else 0.0,
+                    },
                 )
             )
     finally:
         settings.rerank_mode = old_mode
+        settings.chunk_strategy = old_strategy
     return rows
 
 
@@ -654,6 +752,9 @@ def summarize(name: str, results: list[QueryResult], top_k: int, channel: str) -
     elif channel == "no_rewrite":
         docs = [item.no_rewrite_docs for item in answerable]
         latencies = [item.no_rewrite_latency_ms for item in answerable]
+    elif channel == "vector":
+        docs = [item.vector_docs for item in answerable]
+        latencies = [item.vector_latency_ms for item in answerable]
     else:
         docs = [item.keyword_docs for item in answerable]
         latencies = [item.keyword_latency_ms for item in answerable]
@@ -702,7 +803,8 @@ def render_markdown(
     typo_items = [item for item in results if item.category == "typo"]
 
     hybrid_std = summarize("混合检索（单条 CTE：向量 + 关键词 + RRF + 精排）", standard, top_k, "hybrid")
-    keyword_std = summarize("仅关键词通道", standard, top_k, "keyword")
+    keyword_std = summarize("仅关键词通道（pg_jieba + GIN）", standard, top_k, "keyword")
+    vector_std = summarize("仅向量通道（pgvector + iterative_scan）", standard, top_k, "vector")
     no_rw_std = summarize("标准问题（关闭改写）", standard, top_k, "no_rewrite")
     rw_std = summarize("标准问题（开启条件改写）", standard, top_k, "hybrid")
     no_rw_typo = summarize("错别字子集（关闭改写）", typo_items, top_k, "no_rewrite")
@@ -717,6 +819,7 @@ def render_markdown(
     answerable_std = [item for item in standard if item.answerable]
     unanswerable_std = [item for item in standard if not item.answerable]
     keyword_zero = _zero_hit_rate(standard, "keyword_docs")
+    vector_zero = _zero_hit_rate(standard, "vector_docs")
     hybrid_zero = _zero_hit_rate(standard, "ranked_docs")
     typo_zero_off = _zero_hit_rate(typo_items, "no_rewrite_docs")
     typo_zero_on = _zero_hit_rate(typo_items, "ranked_docs")
@@ -756,7 +859,7 @@ def render_markdown(
         "| 通道 | Recall@1 | Recall@3 | Recall@5 | MRR@5 | nDCG@5 | p50 (ms) | p95 (ms) |",
         "| --- | --- | --- | --- | --- | --- | --- | --- |",
     ]
-    for item in (keyword_std, hybrid_std):
+    for item in (vector_std, keyword_std, hybrid_std):
         lines.append(
             f"| {item.name} | {item.recall_1:.3f} | {item.recall_3:.3f} | {item.recall_5:.3f} | "
             f"{item.mrr_5:.3f} | {item.ndcg_5:.3f} | {item.p50_ms:.1f} | {item.p95_ms:.1f} |"
@@ -798,15 +901,16 @@ def render_markdown(
     if rerank_ablation:
         lines += [
             "",
-            f"## 精排消融（RRF vs LLM 精排，{len(answerable_std)} 条标准可回答问题）",
+            f"## 精排消融（{len(answerable_std)} 条标准可回答问题）",
             "",
-            "| 精排模式 | Recall@1 | Recall@3 | Recall@5 | MRR@5 | nDCG@5 | p50 (ms) | p95 (ms) |",
-            "| --- | --- | --- | --- | --- | --- | --- | --- |",
+            "| 精排模式 | Recall@1 | Recall@3 | Recall@5 | MRR@5 | nDCG@5 | 长文档 Top-1 章节命中 | p50 (ms) | p95 (ms) |",
+            "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
         ]
         for rm in rerank_ablation:
+            sec_hit = rm.detail.get("long_doc_section_hit", 0.0)
             lines.append(
                 f"| {rm.name} | {rm.recall_1:.3f} | {rm.recall_3:.3f} | {rm.recall_5:.3f} | "
-                f"{rm.mrr_5:.3f} | {rm.ndcg_5:.3f} | {rm.p50_ms:.1f} | {rm.p95_ms:.1f} |"
+                f"{rm.mrr_5:.3f} | {rm.ndcg_5:.3f} | {sec_hit:.3f} | {rm.p50_ms:.1f} | {rm.p95_ms:.1f} |"
             )
 
     lines += [
@@ -831,6 +935,7 @@ def render_markdown(
         "",
         "| 指标 | 数值 | 说明 |",
         "| --- | --- | --- |",
+        f"| 向量通道零命中率（不可回答） | {vector_zero:.3f} | 真实向量下受 RETRIEVAL_MIN_SIMILARITY 阈值过滤 |",
         f"| 关键词通道零命中率（不可回答） | {keyword_zero:.3f} | 没有召回就没有可引用的内容，是拒答的前置条件 |",
         f"| 混合通道零命中率（不可回答） | {hybrid_zero:.3f} | 真实向量下，余弦相似度低于 RETRIEVAL_MIN_SIMILARITY 的候选不会返回 |",
         f"| 引用格式覆盖率（可回答） | {citation_rate:.3f} | 回答里是否带 [1] 引用标注 |",
@@ -960,8 +1065,10 @@ async def main_async(args: argparse.Namespace) -> int:
         rag_service._retrieve_once = _sim_retrieve_once
 
     rerank_ablation: list[Metrics] = []
+    orig_embed_texts, orig_embed_query, live_embed_lats = _install_eval_embed_cache()
     try:
         # 三套策略均完整摄入全部语料，用于全量题目检索与答案质量对比
+        print("[evals] Seeding 3 KBs (recursive / legacy / parent_child)...", file=sys.stderr, flush=True)
         kb_id, rec_map, user = await seed_corpus(corpus, strategy="recursive")
         rec_id_to_name = {doc_id: name for name, doc_id in rec_map.items()}
 
@@ -970,10 +1077,31 @@ async def main_async(args: argparse.Namespace) -> int:
 
         pc_kb_id, pc_map, pc_user = await seed_corpus(corpus, strategy="parent_child")
         pc_id_to_name = {doc_id: name for name, doc_id in pc_map.items()}
+        print("[evals] All 3 KBs seeded.", file=sys.stderr, flush=True)
 
         async with AsyncSessionLocal() as db:
-            results = [
-                await run_query(
+            if real_mode and os.environ.get("EVAL_CORPUS_EMBED_CACHE", "").strip():
+                print("[evals] Pre-warming unique real query embeddings for fair apples-to-apples ablation...", file=sys.stderr, flush=True)
+                for q in queries:
+                    await embedding_service.embed_query(q["question"])
+
+            if real_llm or settings.rerank_api_url.strip():
+                print("[evals] Running 3-way rerank ablation (rrf / llm / cross_encoder on GPU)...", file=sys.stderr, flush=True)
+                rerank_ablation = await evaluate_rerank_ablation(
+                    db, kb_id, rec_id_to_name, queries, args.top_k, real_mode, settings, real_llm=real_llm
+                )
+                for rm in rerank_ablation:
+                    print(
+                        f"  [rerank] {rm.name}: R@1={rm.recall_1:.3f} MRR@5={rm.mrr_5:.3f} "
+                        f"sec={rm.detail.get('long_doc_section_hit', 0):.3f} p50={rm.p50_ms:.1f}ms",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+
+            print("[evals] Running 34 queries (3 channels + rewrite off/on)...", file=sys.stderr, flush=True)
+            results = []
+            for idx, query in enumerate(queries, start=1):
+                res_q = await run_query(
                     db,
                     kb_id,
                     rec_id_to_name,
@@ -984,22 +1112,36 @@ async def main_async(args: argparse.Namespace) -> int:
                     rewriter=rewriter,
                     simulated_rewriter=args.simulate_rewriter,
                 )
-                for query in queries
-            ]
+                results.append(res_q)
+                if idx % 10 == 0 or idx == len(queries):
+                    print(f"  [queries] {idx}/{len(queries)} completed", file=sys.stderr, flush=True)
+
+            print("[evals] Running 3-strategy full chunking comparison (legacy / recursive / parent_child)...", file=sys.stderr, flush=True)
             await evaluate_chunking_strategy(
                 db, legacy_kb_id, leg_id_to_name, legacy_stats, queries, args.top_k, real_mode, real_llm, settings
             )
+            print(f"  [chunking] legacy done (ans_fact={legacy_stats.answer_fact_recall})", file=sys.stderr, flush=True)
             await evaluate_chunking_strategy(
                 db, kb_id, rec_id_to_name, recursive_stats, queries, args.top_k, real_mode, real_llm, settings
             )
+            print(f"  [chunking] recursive done (ans_fact={recursive_stats.answer_fact_recall})", file=sys.stderr, flush=True)
             await evaluate_chunking_strategy(
                 db, pc_kb_id, pc_id_to_name, parent_child_stats, queries, args.top_k, real_mode, real_llm, settings
             )
-            if real_llm:
-                rerank_ablation = await evaluate_rerank_ablation(
-                    db, kb_id, rec_id_to_name, queries, args.top_k, real_mode, settings
+            print(f"  [chunking] parent_child done (ans_fact={parent_child_stats.answer_fact_recall})", file=sys.stderr, flush=True)
+            if live_embed_lats:
+                ordered_e = sorted(live_embed_lats)
+                ep50 = statistics.median(ordered_e)
+                ep95 = ordered_e[max(0, math.ceil(0.95 * len(ordered_e)) - 1)]
+                print(
+                    f"[evals] Live Doubao embed_query latency ({len(ordered_e)} unique queries): "
+                    f"p50={ep50:.1f}ms, p95={ep95:.1f}ms",
+                    file=sys.stderr,
+                    flush=True,
                 )
     finally:
+        embedding_service.embed_texts = orig_embed_texts
+        embedding_service.embed_query = orig_embed_query
         rag_service._retrieve_once = orig_retrieve_once
         if not args.keep:
             if kb_id is not None and user is not None:

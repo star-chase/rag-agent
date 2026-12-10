@@ -11,7 +11,7 @@ from loguru import logger
 
 from app.config import settings
 
-_TIMEOUT = httpx.Timeout(connect=10.0, read=120.0, write=30.0, pool=10.0)
+_TIMEOUT = httpx.Timeout(connect=15.0, read=120.0, write=30.0, pool=15.0)
 
 
 def _headers() -> dict[str, str]:
@@ -53,21 +53,28 @@ async def chat(messages: list[dict], temperature: float | None = None) -> str:
         "temperature": temperature if temperature is not None else settings.llm_temperature,
         "stream": False,
     }
-    async with _new_async_client() as client:
-        for attempt in range(3):
-            try:
+    max_attempts = 8
+    for attempt in range(max_attempts):
+        try:
+            async with _new_async_client() as client:
                 resp = await client.post(
                     f"{settings.llm_base_url}/chat/completions", json=payload, headers=_headers()
                 )
                 resp.raise_for_status()
                 data = resp.json()
                 return data["choices"][0]["message"]["content"] or ""
-            except (httpx.ConnectError, httpx.TimeoutException, httpx.RemoteProtocolError) as exc:
-                if attempt == 2:
-                    raise
-                delay = 0.5 * (2**attempt)
-                logger.warning("llm transport error (attempt {}): {}, retry in {}s", attempt + 1, exc, delay)
-                await asyncio.sleep(delay)
+        except (httpx.ConnectError, httpx.TimeoutException, httpx.RemoteProtocolError) as exc:
+            if attempt == max_attempts - 1:
+                raise
+            delay = min(12.0, 1.0 * (1.6**attempt))
+            logger.warning(
+                "llm transport error (attempt {}/{}): {}, retry in {:.1f}s",
+                attempt + 1,
+                max_attempts,
+                type(exc).__name__,
+                delay,
+            )
+            await asyncio.sleep(delay)
     raise RuntimeError("unreachable")
 
 

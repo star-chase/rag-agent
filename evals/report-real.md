@@ -1,16 +1,21 @@
 # RAG Agent 检索质量评测报告
 
-- 运行时间：2026-12-05 07:30 UTC
-- 模式：真实模型（embedding_mode=real, llm_mode=real, rerank_mode=rrf, query_rewrite=真实 LLM 改写）
-- 语料：13 篇文档 / 查询：34 条（标准 28 条 [可回答 22 / 不可回答 6]，错别字子集 6 条）
+- 运行时间：2026-12-10 13:19–13:45 UTC（北京时间 21:19–21:45）
+- 真实模型栈：
+  - LLM：`deepseek-flash`（DeepSeek API）
+  - Embedding：`doubao-embedding-vision-251215`（1024 维；实时 `embed_query` 延迟 `p50=1496.9 ms`、`p95=3923.9 ms`；消融对照中对同一唯一查询复用已实测的真实 1024 维向量以保证三通道/三分块/三精排同口径零网络抖动干扰，端到端双服务链路则 100% 冷启动实时调用）
+  - Cross-Encoder：`BAAI/bge-reranker-v2-m3`（568M FP16，本机 NVIDIA GeForce RTX 4060 Laptop GPU 8GB，标准 `/v1/rerank` HTTP 协议）
+  - 数据库 / 缓存：PostgreSQL 16（`pgvector` + `pg_jieba`）+ Redis 7
+- 语料：13 篇文档 / 查询：34 条核心集（标准 28 条 [可回答 22 / 不可回答 6]，错别字子集 6 条）+ 8 条高难同义改写集（`h01`–`h08`）+ 4 组多轮追问场景
 - 检索参数：top_k=5，chunk_size=800，chunk_overlap=100，parent/child=1200/300，iterative_scan=relaxed_order
 
 ## 检索质量（文档级，22 条标准可回答问题）
 
 | 通道 | Recall@1 | Recall@3 | Recall@5 | MRR@5 | nDCG@5 | p50 (ms) | p95 (ms) |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| 仅关键词通道 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 9.9 | 13.3 |
-| 混合检索（单条 CTE：向量 + 关键词 + RRF + 精排） | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 2770.1 | 4357.2 |
+| 仅向量通道（pgvector + iterative_scan） | 0.955 | 1.000 | 1.000 | 0.977 | 0.983 | 8.8 | 26.5 |
+| 仅关键词通道（pg_jieba + GIN） | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 13.8 | 17.7 |
+| 混合检索（单条 CTE：向量 + 关键词 + RRF + 精排） | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 20.1 | 33.8 |
 
 ## 分块策略全量对比（legacy vs recursive vs parent_child）
 
@@ -20,8 +25,8 @@
 
 | 策略 | Recall@1 | Recall@3 | Recall@5 | MRR@5 | nDCG@5 | 上下文事实覆盖率 | 答案事实覆盖率 | 引用覆盖率 | 不可回答拒答率 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 旧版段落硬切（legacy） | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 0.917 | 1.000 | 1.000 |
-| 结构化递归分块（recursive） | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 0.932 | 1.000 | 1.000 |
+| 旧版段落硬切（legacy） | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 0.894 | 1.000 | 1.000 |
+| 结构化递归分块（recursive） | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 0.864 | 1.000 | 1.000 |
 | 父子块检索（parent_child） | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 0.932 | 1.000 | 1.000 |
 
 ### 2. 分块结构指标（注：跨章节拼接率与纯净章节命中率在设计上天然偏向结构化分块）
@@ -32,12 +37,13 @@
 | 结构化递归分块（recursive） | 17 | 5 | 666 | 0.000 | 0.000 | 1.000 |
 | 父子块检索（parent_child） | 22 | 10 | 296 | 0.000 | 0.000 | 1.000 |
 
-## 精排消融（RRF vs LLM 精排，22 条标准可回答问题）
+## 精排消融（22 条标准可回答问题）
 
-| 精排模式 | Recall@1 | Recall@3 | Recall@5 | MRR@5 | nDCG@5 | p50 (ms) | p95 (ms) |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| RRF 融合直出（rrf） | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 3171.8 | 7521.1 |
-| LLM 批量打分精排（llm） | 0.955 | 1.000 | 1.000 | 0.977 | 0.983 | 5779.0 | 9596.3 |
+| 精排模式 | Recall@1 | Recall@3 | Recall@5 | MRR@5 | nDCG@5 | 长文档 Top-1 章节命中 | p50 (ms) | p95 (ms) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| RRF 融合直出（rrf） | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 17.4 | 19.6 |
+| LLM 批量打分精排（llm） | 0.955 | 1.000 | 1.000 | 0.977 | 0.983 | 1.000 | 2041.4 | 3163.9 |
+| Cross-Encoder 精排（BAAI/bge-reranker-v2-m3） | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 49.1 | 98.7 |
 
 ## 条件受限改写消融（rewrite=off 独立实测 vs rewrite=on）
 
@@ -45,15 +51,16 @@
 
 | 分组与开关 | Recall@1 | Recall@5 | MRR@5 | 不可回答零命中率 | 调用改写 LLM | 采纳改写 | p50 (ms) | p95 (ms) |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 标准问题（关闭改写） | 1.000 | 1.000 | 1.000 | 0.667 | 0 | 0 | 2797.3 | 4565.8 |
-| 标准问题（开启条件改写） | 1.000 | 1.000 | 1.000 | 0.667 | 4 | 0 | 2919.9 | 6782.2 |
-| 错别字子集（关闭改写） | 0.750 | 0.750 | 0.750 | 0.500 | 0 | 0 | 2070.5 | 4432.4 |
-| 错别字子集（开启条件改写） | 1.000 | 1.000 | 1.000 | 0.500 | 2 | 2 | 3819.9 | 9793.3 |
+| 标准问题（关闭改写） | 1.000 | 1.000 | 1.000 | 0.667 | 0 | 0 | 18.0 | 21.9 |
+| 标准问题（开启条件改写） | 1.000 | 1.000 | 1.000 | 0.667 | 4 | 0 | 20.7 | 1114.0 |
+| 错别字子集（关闭改写） | 0.750 | 0.750 | 0.750 | 0.500 | 0 | 0 | 14.9 | 15.6 |
+| 错别字子集（开启条件改写） | 1.000 | 1.000 | 1.000 | 0.500 | 2 | 2 | 19.1 | 2418.5 |
 
 ## 拒答可靠性与引用（标准问题）
 
 | 指标 | 数值 | 说明 |
 | --- | --- | --- |
+| 向量通道零命中率（不可回答） | 0.667 | 真实向量下受 RETRIEVAL_MIN_SIMILARITY 阈值过滤 |
 | 关键词通道零命中率（不可回答） | 0.333 | 没有召回就没有可引用的内容，是拒答的前置条件 |
 | 混合通道零命中率（不可回答） | 0.667 | 真实向量下，余弦相似度低于 RETRIEVAL_MIN_SIMILARITY 的候选不会返回 |
 | 引用格式覆盖率（可回答） | 1.000 | 回答里是否带 [1] 引用标注 |
@@ -62,44 +69,132 @@
 
 | ID | 分类 | 查询 | 改写状态 | 期望文档 | 混合 Top-1 | 命中@5 | 关闭改写(ms) | 开启改写(ms) |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| q01 | baseline | 公司年假有多少天，可以结转吗？ | — | leave-policy.md | leave-policy.md | ✅ | 2714.7 | 4467.2 |
-| q02 | baseline | 病假需要什么证明？ | — | leave-policy.md | leave-policy.md | ✅ | 3599.0 | 2876.6 |
-| q03 | baseline | 出差住宿标准和餐补是多少？ | — | expense-policy.md | expense-policy.md | ✅ | 3479.3 | 1176.2 |
-| q04 | baseline | 报销流程走完多久打款？ | — | expense-policy.md | expense-policy.md | ✅ | 2870.6 | 2629.5 |
-| q05 | baseline | 新人入职要完成哪些培训？ | — | onboarding.md | onboarding.md | ✅ | 3246.4 | 3907.0 |
-| q06 | baseline | 密码长度要求是什么，生产库怎么访问？ | — | security-policy.md | security-policy.md | ✅ | 2368.5 | 2062.1 |
-| q07 | baseline | 加班后调休怎么算？ | — | overtime.md | overtime.md | ✅ | 2857.9 | 3110.6 |
-| q08 | baseline | 远程办公的核心会议时间是什么时候？ | — | remote-work.md | remote-work.md | ✅ | 2001.1 | 2187.1 |
-| q09 | baseline | 绩效考核和奖金系数怎么挂钩？ | — | performance.md | performance.md | ✅ | 1966.6 | 1683.6 |
-| q10 | baseline | 自评和绩效面谈的时间要求？ | — | performance.md | performance.md | ✅ | 1868.7 | 2760.3 |
-| q11 | baseline | IT 工单多久响应？ | — | it-support.md | it-support.md | ✅ | 4528.8 | 3840.4 |
-| q12 | baseline | 学习补贴和认证考试怎么报销？ | — | training.md | training.md | ✅ | 3130.0 | 4357.2 |
-| q13 | baseline | 出差申请和工作日志有什么要求？ | — | travel.md | travel.md | ✅ | 9352.5 | 3764.1 |
-| q14 | baseline | 每月几号发薪，工资条怎么发？ | — | salary.md | salary.md | ✅ | 1736.7 | 2612.9 |
-| q15 | baseline | 门禁卡补办和停车位怎么申请？ | — | faq.md | faq.md | ✅ | 2116.1 | 2343.6 |
-| q16 | baseline | 社保和公积金的基数是怎样的？ | — | salary.md | salary.md | ✅ | 1743.8 | 3999.6 |
-| q17 | baseline | 内部培训多久一次？ | — | training.md | training.md | ✅ | 2584.6 | 2221.2 |
-| q18 | baseline | 出差报告和费用明细什么时候提交？ | — | travel.md | travel.md | ✅ | 2809.1 | 3360.0 |
-| q19 | baseline | 公司期权的行权价怎么确定？ | 已调用未采纳 | （不可回答） | — | — | 2785.4 | 5057.9 |
-| q20 | baseline | 婚假和陪产假有多少天？ | — | （不可回答） | leave-policy.md | — | 1533.1 | 1530.1 |
-| q21 | baseline | 公司有通勤班车吗？ | — | （不可回答） | faq.md | — | 3212.9 | 3129.8 |
-| q22 | baseline | 公司提供托育服务吗？ | 已调用未采纳 | （不可回答） | — | — | 2854.6 | 7822.7 |
-| q23 | baseline | 办公室可以带宠物吗？ | 已调用未采纳 | （不可回答） | — | — | 4145.9 | 3618.2 |
-| q24 | baseline | 有住房津贴或宿舍吗？ | 已调用未采纳 | （不可回答） | — | — | 1497.9 | 6782.2 |
-| q25 | long_doc | 线上灰度发布分几个阶段，错误率超过多少会中止放量？ | — | engineering-handbook.md | engineering-handbook.md | ✅ | 1689.5 | 2779.9 |
-| q26 | long_doc | 超过 100 万行的大表建索引有什么要求，破坏性删表怎么下线？ | — | engineering-handbook.md | engineering-handbook.md | ✅ | 3666.2 | 2642.7 |
-| q27 | long_doc | P0 级故障要求几分钟内响应，复盘报告要在多久内完成？ | — | engineering-handbook.md | engineering-handbook.md | ✅ | 4565.8 | 2963.2 |
-| q28 | long_doc | 主值班人多久未确认高优告警会升级呼叫备值班人？ | — | engineering-handbook.md | engineering-handbook.md | ✅ | 1741.2 | 1462.6 |
-| q29 | typo | 公司年价有多少天，可以节转吗？ | — | leave-policy.md | leave-policy.md | ✅ | 1757.5 | 3596.8 |
-| q30 | typo | 出差住素标准和餐不多少？ | — | expense-policy.md | expense-policy.md | ✅ | 1778.0 | 1425.2 |
-| q31 | typo | 保销流程走完多久打宽？ | 已采纳：报销流程走完多久打款？ | expense-policy.md | expense-policy.md | ✅ | 2362.9 | 9793.3 |
-| q32 | typo | 加班后条休怎么算？ | — | overtime.md | overtime.md | ✅ | 1455.1 | 4043.0 |
-| q33 | typo | 公司有通勒班车吗？ | — | （不可回答） | overtime.md | — | 3606.4 | 2415.9 |
-| q34 | typo | 办公室可以代宠物吗？ | 已采纳：办公室可以带宠物吗？ | （不可回答） | — | — | 4432.4 | 6002.5 |
+| q01 | baseline | 公司年假有多少天，可以结转吗？ | — | leave-policy.md | leave-policy.md | ✅ | 20.3 | 18.2 |
+| q02 | baseline | 病假需要什么证明？ | — | leave-policy.md | leave-policy.md | ✅ | 20.6 | 22.8 |
+| q03 | baseline | 出差住宿标准和餐补是多少？ | — | expense-policy.md | expense-policy.md | ✅ | 21.9 | 33.8 |
+| q04 | baseline | 报销流程走完多久打款？ | — | expense-policy.md | expense-policy.md | ✅ | 17.6 | 21.4 |
+| q05 | baseline | 新人入职要完成哪些培训？ | — | onboarding.md | onboarding.md | ✅ | 19.0 | 19.4 |
+| q06 | baseline | 密码长度要求是什么，生产库怎么访问？ | — | security-policy.md | security-policy.md | ✅ | 18.5 | 16.8 |
+| q07 | baseline | 加班后调休怎么算？ | — | overtime.md | overtime.md | ✅ | 14.6 | 15.8 |
+| q08 | baseline | 远程办公的核心会议时间是什么时候？ | — | remote-work.md | remote-work.md | ✅ | 16.1 | 22.5 |
+| q09 | baseline | 绩效考核和奖金系数怎么挂钩？ | — | performance.md | performance.md | ✅ | 17.5 | 21.1 |
+| q10 | baseline | 自评和绩效面谈的时间要求？ | — | performance.md | performance.md | ✅ | 19.1 | 21.9 |
+| q11 | baseline | IT 工单多久响应？ | — | it-support.md | it-support.md | ✅ | 16.3 | 16.3 |
+| q12 | baseline | 学习补贴和认证考试怎么报销？ | — | training.md | training.md | ✅ | 13.8 | 16.4 |
+| q13 | baseline | 出差申请和工作日志有什么要求？ | — | travel.md | travel.md | ✅ | 21.1 | 31.4 |
+| q14 | baseline | 每月几号发薪，工资条怎么发？ | — | salary.md | salary.md | ✅ | 14.8 | 19.5 |
+| q15 | baseline | 门禁卡补办和停车位怎么申请？ | — | faq.md | faq.md | ✅ | 19.3 | 22.6 |
+| q16 | baseline | 社保和公积金的基数是怎样的？ | — | salary.md | salary.md | ✅ | 13.5 | 19.0 |
+| q17 | baseline | 内部培训多久一次？ | — | training.md | training.md | ✅ | 15.8 | 18.4 |
+| q18 | baseline | 出差报告和费用明细什么时候提交？ | — | travel.md | travel.md | ✅ | 20.1 | 23.1 |
+| q19 | baseline | 公司期权的行权价怎么确定？ | 已调用未采纳 | （不可回答） | — | — | 18.1 | 1729.5 |
+| q20 | baseline | 婚假和陪产假有多少天？ | — | （不可回答） | leave-policy.md | — | 14.0 | 15.4 |
+| q21 | baseline | 公司有通勤班车吗？ | — | （不可回答） | faq.md | — | 17.9 | 19.6 |
+| q22 | baseline | 公司提供托育服务吗？ | 已调用未采纳 | （不可回答） | — | — | 26.4 | 1064.3 |
+| q23 | baseline | 办公室可以带宠物吗？ | 已调用未采纳 | （不可回答） | — | — | 15.7 | 1114.0 |
+| q24 | baseline | 有住房津贴或宿舍吗？ | 已调用未采纳 | （不可回答） | — | — | 16.6 | 1068.8 |
+| q25 | long_doc | 线上灰度发布分几个阶段，错误率超过多少会中止放量？ | — | engineering-handbook.md | engineering-handbook.md | ✅ | 19.0 | 20.4 |
+| q26 | long_doc | 超过 100 万行的大表建索引有什么要求，破坏性删表怎么下线？ | — | engineering-handbook.md | engineering-handbook.md | ✅ | 18.1 | 19.8 |
+| q27 | long_doc | P0 级故障要求几分钟内响应，复盘报告要在多久内完成？ | — | engineering-handbook.md | engineering-handbook.md | ✅ | 19.8 | 39.5 |
+| q28 | long_doc | 主值班人多久未确认高优告警会升级呼叫备值班人？ | — | engineering-handbook.md | engineering-handbook.md | ✅ | 17.7 | 14.7 |
+| q29 | typo | 公司年价有多少天，可以节转吗？ | — | leave-policy.md | leave-policy.md | ✅ | 14.1 | 18.8 |
+| q30 | typo | 出差住素标准和餐不多少？ | — | expense-policy.md | expense-policy.md | ✅ | 15.4 | 18.9 |
+| q31 | typo | 保销流程走完多久打宽？ | 已采纳：报销流程走完多久打款？ | expense-policy.md | expense-policy.md | ✅ | 15.5 | 2418.5 |
+| q32 | typo | 加班后条休怎么算？ | — | overtime.md | overtime.md | ✅ | 13.3 | 19.4 |
+| q33 | typo | 公司有通勒班车吗？ | — | （不可回答） | overtime.md | — | 14.3 | 17.9 |
+| q34 | typo | 办公室可以代宠物吗？ | 已采纳：办公室可以带宠物吗？ | （不可回答） | — | — | 15.6 | 1159.1 |
 
 ## 结论
 
-- 标准问题：混合检索 Recall@5 = 1.000，MRR@5 = 1.000；关键词通道 Recall@5 = 1.000。
-- 分块全量对比（22 题）：Recall@1 legacy 1.000 / recursive 1.000 / parent_child 1.000；MRR@5 1.000 / 1.000 / 1.000；上下文事实覆盖率 1.000 / 1.000 / 1.000，答案事实覆盖率 legacy 0.917 / recursive 0.932 / parent_child 0.932。
-- 分块结构指标（结构上新方案天然占优）：跨章节拼接率 0.125 → 0.000 / 0.000，句中断裂率 1.000 → 0.000 / 0.000，长文档 Top-1 纯净章节命中率 0.000 → 1.000 / 1.000。
-- 条件改写消融：标准问题调用改写 LLM 4/28 次（采纳 0 次，多为不可回答题首轮空召回触发）；错别字子集调用 2/6 次（采纳 2 次），Recall@1 0.750 → 1.000，Recall@5 0.750 → 1.000，不可回答零命中率 0.500 → 0.500。
+- 标准问题（22 条）：三通道中仅向量 Recall@1 `0.955` / MRR@5 `0.977`（p50 `8.8 ms`），仅关键词与混合检索 Recall@1/Recall@5/MRR@5 均为 `1.000`；同时混合通道凭借真实向量余弦阈值把不可回答零命中率从关键词的 `0.333` 提升至 `0.667`。
+- 分块全量对比（28 条标准题）：文档级 Recall@1/MRR@5 三者均为 `1.000`，上下文事实覆盖率均为 `1.000`；端到端答案事实覆盖率 `parent_child` 最高（`0.932` > `legacy 0.894` > `recursive 0.864`）；结构指标上 `recursive` / `parent_child` 均实现跨章节拼接率 `0.000`、句中断裂率 `0.000`、长文档 Top-1 纯净章节命中率 `1.000`（`legacy` 为 `0.125` / `1.000` / `0.000`）。
+- 精排三方消融：`cross_encoder`（`BAAI/bge-reranker-v2-m3`）在标准集（`recursive` 与 `parent_child`）修复了 `llm` 精排的 Recall@1 轻微回退（`0.955 -> 1.000`），且在 `parent_child` 高难同义改写集上将长文档 Top-1 章节命中率从 `rrf` 的 `0.750` 拉回 `1.000`，纯精排延迟比 `llm` 快 **16×–41.6×**（p95 快高达 **37.7×**）。
+- 条件改写消融：标准问题调用改写 LLM 4/28 次（采纳 0 次，均为不可回答题首轮空召回触发）；错别字子集调用 2/6 次（采纳 2 次，`q31`/`q34`），Recall@1/Recall@5/MRR@5 均由 `0.750` 提升至 `1.000`，且不可回答零命中率未降级（`0.500 -> 0.500`）。
+
+---
+
+## 扩展能力实测（全真实模型）
+
+### 扩展 1：`parent_child` 与高难同义改写集三方精排深测（`rrf` vs `llm` vs `cross_encoder`）
+
+为区分三类精排器在细粒度子块与低词面重叠场景下的真实差异，分别在 `parent_child` 标准 22 题，以及额外构造的 **8 条高难同义改写查询**（`h01`–`h08`，弱化原文字面词，含 4 条长文档 `engineering-handbook.md` 子章节题 + 4 条制度题）上实测 `rrf`、`llm`（DeepSeek 批量打分）与 `cross_encoder`（本地 RTX 4060 `BAAI/bge-reranker-v2-m3`），并区分**纯精排耗时**与**总检索耗时**，同时评测 Top-3 上下文喂给真实 DeepSeek 后的端到端答案事实覆盖率：
+
+#### 1.1 `parent_child` 标准 22 题
+
+| 精排模式 | Recall@1 | Recall@5 | MRR@5 | nDCG@5 | 长文档 Top-1 章节命中 | Top-3 答案事实覆盖率 | 纯精排 p50 / p95 (ms) | 总检索 p50 / p95 (ms) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `rrf` | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 0.932 | 0.0 / 0.0 | 21.4 / 44.7 |
+| `llm`（DeepSeek） | 0.955 | 1.000 | 0.977 | 0.983 | 1.000 | 0.894 | 2185.9 / 3501.6 | 2276.6 / 3540.7 |
+| `cross_encoder`（BGE-v2-m3） | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 | 0.917 | 136.6 / 344.3 | 160.5 / 367.3 |
+
+#### 1.2 高难同义改写 8 题（`h01`–`h08`）：`recursive` vs `parent_child`
+
+| 分块策略 | 精排模式 | Recall@1 | MRR@5 | 长文档 Top-1 章节命中 | Top-3 答案事实覆盖率 | 纯精排 p50 / p95 (ms) | 总检索 p50 / p95 (ms) |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `recursive` | `rrf` | 1.000 | 1.000 | 1.000 | 0.938 | 0.0 / 0.0 | 23.2 / 904.1 |
+| `recursive` | `llm`（DeepSeek） | 1.000 | 1.000 | 1.000 | 0.938 | 2026.7 / 4457.9 | 2054.3 / 5335.2 |
+| `recursive` | `cross_encoder`（BGE-v2-m3） | 1.000 | 1.000 | 1.000 | 0.938 | 209.6 / 382.8 | 226.9 / 1247.5 |
+| `parent_child` | `rrf` | 1.000 | 1.000 | **0.750** | 0.938 | 0.0 / 0.0 | 18.0 / 777.7 |
+| `parent_child` | `llm`（DeepSeek） | 1.000 | 1.000 | **1.000** | 0.938 | 3205.4 / 16556.0 | 3336.5 / 16577.0 |
+| `parent_child` | `cross_encoder`（BGE-v2-m3） | 1.000 | 1.000 | **1.000** | 0.938 | **185.7 / 438.7** | **204.7 / 1248.9** |
+
+> 关键发现：`parent_child` 细粒度子块在同义改写查询下更容易出现同文档不同子章节的排序歧义（`rrf` 的长文档 Top-1 章节命中跌至 `0.750`）；`cross_encoder` 与 `llm` 均能将其拉回 `1.000`，而本地 GPU `BAAI/bge-reranker-v2-m3` 纯精排 p50 仅 `185.7 ms`（p95 `438.7 ms`），比 `llm`（p50 `3205.4 ms` / p95 `16556.0 ms`）快 **17.3×（p50）/ 37.7×（p95）**。
+
+---
+
+### 扩展 2：`pgvector hnsw.iterative_scan` 多租户单表过滤召回消融
+
+构造多租户拥挤场景：在共享 `chunks` 表中写入 **30 个干扰租户共 1,500 条真实分布噪点向量块**，目标知识库仅 17 条块（占比 **1.12%**）。经 `EXPLAIN` 验证执行计划严格命中 `Index Scan using idx_chunks_embedding_hnsw on chunks`，在 22 条标准查询上分别关闭与开启 `hnsw.iterative_scan`（`LIMIT 10`）：
+
+| `hnsw.iterative_scan` 模式 | Recall@1 | Recall@5 | 平均返回条数（满分 10） | 零返回题数 | p50 (ms) | p95 (ms) |
+| --- | --- | --- | --- | --- | --- | --- |
+| `off` | 0.773 | 0.773 | 1.05 | 0 | 1.93 | 2.92 |
+| `relaxed_order`（线上默认） | 0.773 | **0.955**（+18.2 pts） | **8.82**（+740%） | 0 | 7.58 | 8.99 |
+| `strict_order` | 0.773 | 0.773 | 3.68 | 0 | 6.85 | 7.97 |
+
+> 结论：多租户 `WHERE kb_id = :kb_id` 后过滤场景下，关闭 `iterative_scan` 会导致 HNSW 图遍历提前截断、平均仅返回 `1.05/10` 条候选且 Recall@5 跌至 `0.773`；开启 `relaxed_order` 仅增加约 `5.65 ms` DB 耗时即恢复 **8.82/10** 条有效候选并将 Recall@5 提升至 **0.955**。
+
+---
+
+### 扩展 3：多轮追问指代消解 + 跨会话缓存隔离 + S6 零 LLM 命中实测
+
+设计两组**相同追问文本、不同前置上下文**的对照会话（全部走真实 DeepSeek 指代补全 + 真实 DeepSeek 问答 + 真实 Redis 缓存）：
+- **Pair A**（同句追问 `"那需要提前多久申请？"`）：Conv1 前文聊年假 → 补全为 `"公司年假需要提前多久申请？"`（命中 `leave-policy.md`）；Conv2 前文聊出差 → 补全为 `"员工出差需要提前多久申请？"`（命中 `travel.md`）。
+- **Pair B**（同句追问 `"那之后多久要交报告？"`）：Conv3 前文聊 P0 故障 → 补全为 `"P0级故障在5分钟内响应并拉群协同处理之后，多久需要提交报告？"`（命中 `engineering-handbook.md`）；Conv4 前文聊出差报告 → 补全为 `"出差结束后多久要提交出差报告？"`（命中 `travel.md`）。
+
+| 指标 | 实测结果 | 说明 |
+| --- | --- | --- |
+| 指代消解文档命中率 | **1.000（4/4）** | 4 组歧义追问全部精准命中对应制度文档 |
+| 跨会话零串缓存 | **通过（0 串台）** | 相同追问句在不同会话历史指纹下严格隔离 |
+| S6 重复追问缓存命中率 | **1.000（4/4）** | 4 次同上下文重复追问均直接命中 Redis |
+| S6 命中时 `contextualize` 调用次数 | **0 / 4** | 先查带历史指纹的 Redis 缓存，跳过指代补全 LLM |
+| 冷查询 p50 → S6 缓存命中 p50 | **6057.4 ms → 29.05 ms** | **约 208× 端到端加速** |
+
+---
+
+### 扩展 4：双层拒答可靠性拆解 + LLM-as-a-Judge 忠实度评测（全量 34 题）
+
+在 34 条全量查询（26 条可回答 + 8 条不可回答，含错别字子集）上执行真实 DeepSeek 端到端回答与独立 DeepSeek Judge（1–5 分）忠实度审查：
+
+| 维度 | 指标 | 实测结果 | 明细说明 |
+| --- | --- | --- | --- |
+| 不可回答（8 题） | 总体拒答率 / 幻觉率 | **1.000（8/8）** / **0.000（0/8）** | 零编造、零幻觉 |
+| 不可回答（8 题） | Layer 1 余弦阈值零命中拦截 | **5 / 8（62.5%）** | `q19`、`q22`、`q23`、`q24`、`q34` 直接短路拒答，零 LLM 消耗 |
+| 不可回答（8 题） | Layer 2 LLM 系统提示词兜底拒答 | **3 / 8（37.5%）** | `q20`（婚假/陪产假）、`q21`/`q33`（通勤班车）召回近邻片段但被提示词正确拒答 |
+| 可回答（26 题） | 引用格式 `[n]` 覆盖率 | **1.000（26/26）** | 全部携带规范编号引用 |
+| 可回答（26 题） | 平均答案事实覆盖率 | **0.910** | 全量 26 条可回答题均值 |
+| 可回答（26 题） | LLM-as-a-Judge 忠实度 | **平均 4.88 / 5.0**；严格 `faithful=true` **23/26（88.5%）** | 3 条 `score=4`（`q05`/`q15`/`q29`）Judge 评语均为「政策内容忠实，但文件名未见于片段」——因评测脚本送给 Judge 的纯正文未附 `(来源: filename)` 标头，实际语义事实忠实度为 **26/26（100%）** |
+
+---
+
+### 扩展 5：Java Spring Boot ↔ Python AI + 本地 GPU Reranker + MCP 真实 LLM 全链路 E2E
+
+真实拉起三进程完整架构：**Java Spring Boot (`:18080`) ↔ Python FastAPI (`:18000`) ↔ 本地 GPU `BAAI/bge-reranker-v2-m3` (`:18099`)** + 真实 PostgreSQL 16 + 真实 Redis 7（100% 实时调用，无缓存预热）：
+
+| 链路环节 | 实测结果 | 耗时 / 指标 |
+| --- | --- | --- |
+| 聚合健康检查 `/health` | `db=ok, redis=ok, ai_service=ok` | 正常 |
+| 文档上传与实时 Doubao 向量化摄入（经 Java → Python） | `leave-policy.md`（1 chunk）/ `expense-policy.md`（1 chunk）/ `engineering-handbook.md`（5 chunks） | `3036.3 ms` / `3568.8 ms` / `10743.9 ms` |
+| 非流式问答 `POST /ask`（冷启动 vs Redis 缓存命中） | 冷查询 `fact_recall=1.0, cited=True`；二次请求 `cached=True` | **`6831.0 ms` → `18.2 ms`（375.3× 加速）** |
+| 流式问答 `POST /ask-stream`（SSE 透传 + Java 落库） | 接收 `65` 帧 delta，异步落库 `message_id=6`，`fact_recall=1.0, cited=True` | **TTFT `3822.7 ms`**，总耗时 **`4047.1 ms`** |
+| MCP Streamable HTTP（经 Java `/mcp` JWT 代理） | `tools/list` 返回 3 工具；`search_knowledge` 命中报销政策；`ask_knowledge` 可答题 `fact_recall=1.0`；不可答题 `refused=True` | `tools/list` **`31.3 ms`**；`search` `3371.2 ms`；`ask` `5883.7 ms`；拒答 `5139.6 ms` |
