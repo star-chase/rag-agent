@@ -5,7 +5,7 @@ Python 侧只声明 ORM 以保证 metadata 与迁移一致，不在 Python 中�
 """
 from datetime import datetime
 
-from sqlalchemy import BigInteger, DateTime, ForeignKey, Integer, String, Text
+from sqlalchemy import BigInteger, DateTime, ForeignKey, Index, Integer, String, Text, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -39,6 +39,17 @@ class AgentPendingAction(TimestampMixin, Base):
     """Agent 提议、等待用户显式确认的写操作（LLM 只能提议，不能自行执行）。"""
 
     __tablename__ = "agent_pending_actions"
+    # 与 Alembic 迁移 c5e1d7a3b9f2 一致：同一用户/工具/资源最多一条 pending 提议（create_all 建库的测试也会有这条索引）
+    __table_args__ = (
+        Index(
+            "uq_agent_pending_actions_open",
+            "user_id",
+            "tool_name",
+            "resource_id",
+            unique=True,
+            postgresql_where=text("status = 'pending'"),
+        ),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
     action_token: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)

@@ -6,6 +6,7 @@ import java.util.List;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
+import org.apache.ibatis.annotations.Update;
 
 @Mapper
 public interface DocumentMapper extends BaseMapper<DocumentEntity> {
@@ -19,15 +20,16 @@ public interface DocumentMapper extends BaseMapper<DocumentEntity> {
             """)
     DocumentEntity findOwnedById(@Param("docId") Long docId, @Param("ownerId") Long ownerId);
 
-    /** 行锁读取文档：Agent 确认重试摄入时与状态变更、审计写入处于同一事务，避免并发重复重试。 */
-    @Select("""
-            SELECT id, knowledge_base_id, filename, storage_key, file_type,
-                   file_size, status, error_message, chunk_count, created_at, updated_at
-            FROM documents
-            WHERE id = #{docId}
-            FOR UPDATE
+    /**
+     * 条件更新：只有当前仍为 failed 的文档才会被置为 pending。返回受影响行数，
+     * REST 重试与 Agent 确认两条路径都用它抢占，只有返回 1 的一方才允许触发摄入。
+     */
+    @Update("""
+            UPDATE documents
+            SET status = 'pending', error_message = NULL, updated_at = CURRENT_TIMESTAMP
+            WHERE id = #{docId} AND status = 'failed'
             """)
-    DocumentEntity selectByIdForUpdate(@Param("docId") Long docId);
+    int markPendingIfFailed(@Param("docId") Long docId);
 
     @Select("SELECT storage_key FROM documents WHERE knowledge_base_id = #{kbId}")
     List<String> findStorageKeysByKbId(@Param("kbId") Long kbId);

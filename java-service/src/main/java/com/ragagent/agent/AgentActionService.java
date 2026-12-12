@@ -1,7 +1,6 @@
 package com.ragagent.agent;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
-import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.ragagent.agent.tool.ToolContext;
 import com.ragagent.common.ApiException;
 import com.ragagent.config.AgentProperties;
@@ -30,7 +29,8 @@ import org.springframework.transaction.support.TransactionTemplate;
  * <ol>
  *   <li>LLM 只能通过工具"提议"（propose），生成一条绑定当前用户、带过期时间的 pending action；</li>
  *   <li>真正执行（confirm）只能由用户本人携带 JWT 调用确认接口触发，LLM 无法自我确认；</li>
- *   <li>confirm 在一个事务里：行锁 action → 行锁文档 → 校验状态 → 改状态 → 写审计 → 标记 executed；</li>
+ *   <li>confirm 在一个事务里：行锁 action → 条件更新文档（UPDATE ... WHERE status='failed'，命中行数决定是否获胜）
+ *       → 写审计 → 标记 executed；与 REST 重试接口并发时只有一方能获胜并触发摄入；</li>
  *   <li>重复确认走幂等重放（返回第一次的结果），不会二次触发摄入；</li>
  *   <li>外部副作用（调 Python 摄入）放在事务提交之后。</li>
  * </ol>
@@ -49,6 +49,8 @@ public class AgentActionService {
     private final DocumentService documentService;
     private final TransactionTemplate transactionTemplate;
     private final AgentProperties properties;
+    /** 提议事务带超时（= 单工具超时）：写工具在 Agent 线程同步执行，慢事务回滚而不是在后台悄悄提交。 */
+    private final TransactionTemplate proposeTx;
 
     public AgentActionService(
             DocumentMapper documentMapper,
@@ -64,12 +66,14 @@ public class AgentActionService {
         this.documentService = documentService;
         this.transactionTemplate = transactionTemplate;
         this.properties = properties;
+        this.proposeTx = new TransactionTemplate(transactionTemplate.getTransactionManager());
+        this.proposeTx.setTimeout(Math.max(1, properties.getToolTimeoutSeconds()));
     }
 
     /** 由 retry_failed_document 工具调用：只生成待确认操作，不改文档状态。同一文档的未过期提议会被复用（幂等）。 */
     public PendingActionOut proposeRetry(ToolContext ctx, Long documentId, String reason) {
         try {
-            return transactionTemplate.execute(status -> doPropose(ctx, documentId, reason));
+            return proposeTx.execute(status -> doPropose(ctx, documentId, reason));
         } catch (DuplicateKeyException ex) {
             // 并发提议撞上部分唯一索引（PostgreSQL），说明另一条已插入成功，复用它
             AgentPendingActionEntity existing = findOpen(ctx.userId(), documentId, now());
@@ -167,19 +171,16 @@ public class AgentActionService {
             return reject(action, null, "不支持的操作类型", now);
         }
         DocumentEntity owned = documentMapper.findOwnedById(action.getResourceId(), userId);
-        DocumentEntity locked = owned == null ? null : documentMapper.selectByIdForUpdate(owned.getId());
-        if (locked == null) {
+        if (owned == null) {
             return reject(action, null, "文档不存在或已删除", now);
         }
-        if (!DocumentEntity.STATUS_FAILED.equals(locked.getStatus())) {
-            return reject(action, locked, "文档当前状态为 " + locked.getStatus() + "，无需重试", now);
+        // 与 REST 重试共用同一个条件更新：受影响行数决定谁赢，只有赢家在提交后触发摄入
+        if (documentMapper.markPendingIfFailed(owned.getId()) == 0) {
+            DocumentEntity current = documentMapper.selectById(owned.getId());
+            String st = current == null ? "deleted" : current.getStatus();
+            return reject(action, current, "文档当前状态为 " + st + "，无需重试", now);
         }
-        locked.setStatus(DocumentEntity.STATUS_PENDING);
-        locked.setErrorMessage(null);
-        // updateById 默认跳过 null 字段，这里显式 set error_message = NULL
-        documentMapper.update(locked, new LambdaUpdateWrapper<DocumentEntity>()
-                .eq(DocumentEntity::getId, locked.getId())
-                .set(DocumentEntity::getErrorMessage, null));
+        DocumentEntity locked = documentMapper.selectById(owned.getId());
         action.setStatus(AgentPendingActionEntity.STATUS_EXECUTED);
         action.setExecutedAt(now);
         action.setResultMessage("已重新提交摄入");

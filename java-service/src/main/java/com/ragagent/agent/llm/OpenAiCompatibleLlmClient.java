@@ -18,6 +18,10 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.TreeMap;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -38,6 +42,7 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
 
     private static final Logger log = LoggerFactory.getLogger(OpenAiCompatibleLlmClient.class);
     private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ExecutorService STREAM_READERS = Executors.newVirtualThreadPerTaskExecutor();
 
     private final AgentProperties properties;
     private final HttpClient httpClient;
@@ -76,7 +81,7 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
                     String preview = previewLines(resp.body());
                     throw httpError(resp.statusCode(), preview);
                 }
-                return parseStream(resp.body(), onDelta, deadline);
+                return readStreamWithDeadline(resp.body(), onDelta, deadline);
             }
             HttpResponse<String> resp = await(
                     httpClient.sendAsync(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8)), timeout);
@@ -170,6 +175,51 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
         return v != null && v.canConvertToInt() ? v.asInt() : null;
     }
 
+    /**
+     * JDK HttpClient 的 request timeout 只覆盖到收到响应头为止，不覆盖响应体：
+     * 上游发完头/首帧后卡住时，it.next() 会无限阻塞。所以逐行读取放到单独的虚拟线程里，
+     * 当前线程用"剩余时间"等待；超时则关闭 Stream（取消订阅）+ 中断读线程，并抛 TIMEOUT。
+     */
+    LlmResponse readStreamWithDeadline(Stream<String> lines, Consumer<String> onDelta, long deadlineNanos) {
+        AtomicBoolean abandoned = new AtomicBoolean(false);
+        Consumer<String> guarded = piece -> {
+            if (!abandoned.get()) {
+                onDelta.accept(piece);
+            }
+        };
+        Future<LlmResponse> reader = STREAM_READERS.submit(() -> parseStream(lines, guarded, deadlineNanos));
+        try {
+            long remaining = Math.max(0L, deadlineNanos - System.nanoTime());
+            return reader.get(remaining, TimeUnit.NANOSECONDS);
+        } catch (TimeoutException ex) {
+            abandon(abandoned, lines, reader);
+            throw new LlmException(LlmException.TIMEOUT, "LLM 流式响应超时");
+        } catch (InterruptedException ex) {
+            abandon(abandoned, lines, reader);
+            Thread.currentThread().interrupt();
+            throw new LlmException(LlmException.TIMEOUT, "LLM 流式读取被中断");
+        } catch (ExecutionException ex) {
+            Throwable cause = ex.getCause();
+            if (cause instanceof LlmException le) {
+                throw le;
+            }
+            if (cause instanceof IOException) {
+                throw new LlmException(LlmException.BAD_RESPONSE, "LLM 响应解析失败", cause);
+            }
+            throw new LlmException(LlmException.NETWORK, "LLM 流式连接中断", cause != null ? cause : ex);
+        }
+    }
+
+    private static void abandon(AtomicBoolean abandoned, Stream<String> lines, Future<?> reader) {
+        abandoned.set(true);
+        try {
+            lines.close();
+        } catch (RuntimeException closeEx) {
+            log.debug("Close LLM stream ignored: {}", closeEx.getMessage());
+        }
+        reader.cancel(true);
+    }
+
     static LlmResponse parseStream(Stream<String> lines, Consumer<String> onDelta, long deadlineNanos) throws IOException {
         StringBuilder content = new StringBuilder();
         TreeMap<Integer, String[]> calls = new TreeMap<>();
@@ -215,7 +265,7 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
                     }
                 }
                 for (JsonNode tc : delta.path("tool_calls")) {
-                    int index = tc.path("index").asInt(calls.size());
+                    int index = resolveToolCallIndex(tc, calls);
                     String[] acc = calls.computeIfAbsent(index, k -> new String[]{null, "", ""});
                     if (tc.hasNonNull("id")) {
                         acc[0] = tc.get("id").asText();
@@ -237,6 +287,25 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
             toolCalls.add(new LlmToolCall(acc[0], acc[1], acc[2]));
         }
         return new LlmResponse(sawContent ? content.toString() : null, toolCalls, finishReason, usage);
+    }
+
+    /**
+     * 流式 tool_call 分片的归属：有 index 用 index；没有 index 时沿用上一条，
+     * 除非分片带了与上一条不同的 id（说明是新调用）。
+     */
+    static int resolveToolCallIndex(JsonNode tc, TreeMap<Integer, String[]> calls) {
+        if (tc.hasNonNull("index") && tc.get("index").canConvertToInt()) {
+            return tc.get("index").asInt();
+        }
+        if (calls.isEmpty()) {
+            return 0;
+        }
+        int last = calls.lastKey();
+        String lastId = calls.get(last)[0];
+        if (tc.hasNonNull("id") && lastId != null && !lastId.equals(tc.get("id").asText())) {
+            return last + 1;
+        }
+        return last;
     }
 
     private static <T> T await(CompletableFuture<T> future, Duration timeout) {

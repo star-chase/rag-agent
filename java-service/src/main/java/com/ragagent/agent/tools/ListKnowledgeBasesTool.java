@@ -72,15 +72,19 @@ public class ListKnowledgeBasesTool implements AgentTool {
             return out;
         }
         List<KnowledgeBaseWithStats> kbs = knowledgeBaseService.listKnowledgeBases(ctx.userId());
+        List<KnowledgeBaseWithStats> shown = kbs.stream().limit(MAX_KBS).toList();
+        // 一次查询拿全部知识库的文档，避免逐库 N+1
+        Map<Long, List<DocumentOut>> docsByKb = documentService.listDocumentsByKbIds(
+                shown.stream().map(KnowledgeBaseWithStats::getId).toList(), ctx.userId());
         List<Map<String, Object>> kbViews = new ArrayList<>();
-        for (KnowledgeBaseWithStats kb : kbs.stream().limit(MAX_KBS).toList()) {
+        for (KnowledgeBaseWithStats kb : shown) {
             Map<String, Object> v = new LinkedHashMap<>();
             v.put("id", kb.getId());
             v.put("name", kb.getName());
             v.put("is_current_conversation_kb", kb.getId().equals(ctx.knowledgeBaseId()));
             v.put("document_count", kb.getDocumentCount());
             v.put("ready_count", kb.getReadyCount());
-            v.put("documents", docsView(documentService.listDocuments(kb.getId(), ctx.userId()), status, MAX_DOCS_PER_KB));
+            v.put("documents", docsView(docsByKb.getOrDefault(kb.getId(), List.of()), status, MAX_DOCS_PER_KB));
             kbViews.add(v);
         }
         out.put("knowledge_base_count", kbs.size());

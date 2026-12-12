@@ -33,6 +33,8 @@ public class AgentProperties {
     private int historyMessages = 6;
     /** Agent 提议的写操作等待用户确认的有效期（分钟）。 */
     private int pendingActionTtlMinutes = 10;
+    /** 每用户每日 token 上限（按 agent_runs.total_tokens 累计），<=0 表示不限制。 */
+    private long dailyTokenLimit = 0;
     private int connectTimeoutSeconds = 10;
 
     public boolean isConfigured() {
@@ -149,5 +151,13 @@ public class AgentProperties {
 
     public void setConnectTimeoutSeconds(int connectTimeoutSeconds) {
         this.connectTimeoutSeconds = connectTimeoutSeconds;
+    }
+
+    public long getDailyTokenLimit() {
+        return dailyTokenLimit;
+    }
+
+    public void setDailyTokenLimit(long dailyTokenLimit) {
+        this.dailyTokenLimit = dailyTokenLimit;
     }
 }

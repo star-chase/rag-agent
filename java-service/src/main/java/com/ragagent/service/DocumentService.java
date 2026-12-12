@@ -15,6 +15,9 @@ import com.ragagent.mapper.DocumentMapper;
 import com.ragagent.storage.StorageService;
 import java.io.IOException;
 import java.util.List;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -116,19 +119,12 @@ public class DocumentService {
         if (!DocumentEntity.STATUS_FAILED.equals(doc.getStatus())) {
             throw ApiException.conflict("仅失败状态的文档支持重试摄入");
         }
-        DocumentEntity reset = transactionTemplate.execute(status -> {
-            DocumentEntity current = documentMapper.selectById(doc.getId());
-            if (current == null) {
-                throw ApiException.notFound("文档不存在");
-            }
-            if (!DocumentEntity.STATUS_FAILED.equals(current.getStatus())) {
-                throw ApiException.conflict("仅失败状态的文档支持重试摄入");
-            }
-            current.setStatus(DocumentEntity.STATUS_PENDING);
-            current.setErrorMessage(null);
-            documentMapper.updateById(current);
-            return current;
-        });
+        // 条件更新抢占：与 Agent 确认路径并发时，只有 UPDATE ... WHERE status='failed' 命中 1 行的一方触发摄入
+        int won = documentMapper.markPendingIfFailed(doc.getId());
+        if (won == 0) {
+            throw ApiException.conflict("仅失败状态的文档支持重试摄入");
+        }
+        DocumentEntity reset = documentMapper.selectById(doc.getId());
         if (reset == null) {
             throw ApiException.notFound("文档不存在");
         }
@@ -178,6 +174,27 @@ public class DocumentService {
                         .orderByDesc(DocumentEntity::getId)
         );
         return rows.stream().map(DocumentOut::from).toList();
+    }
+
+    /**
+     * 批量列出多个知识库的文档（一次 SQL，避免逐库 N+1）；owner 过滤在 SQL 子查询里，
+     * 非本人的知识库 ID 会被静默忽略。返回 kbId -> 文档列表（按 id 倒序）。
+     */
+    public Map<Long, List<DocumentOut>> listDocumentsByKbIds(List<Long> kbIds, Long ownerId) {
+        if (kbIds == null || kbIds.isEmpty()) {
+            return Map.of();
+        }
+        List<DocumentEntity> rows = documentMapper.selectList(
+                new LambdaQueryWrapper<DocumentEntity>()
+                        .in(DocumentEntity::getKnowledgeBaseId, kbIds)
+                        .apply("knowledge_base_id IN (SELECT id FROM knowledge_bases WHERE owner_id = {0})", ownerId)
+                        .orderByDesc(DocumentEntity::getId)
+        );
+        Map<Long, List<DocumentOut>> grouped = new LinkedHashMap<>();
+        for (DocumentEntity row : rows) {
+            grouped.computeIfAbsent(row.getKnowledgeBaseId(), k -> new ArrayList<>()).add(DocumentOut.from(row));
+        }
+        return grouped;
     }
 
     public DocumentEntity requireOwnedDocument(Long docId, Long ownerId) {
