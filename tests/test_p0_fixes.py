@@ -536,9 +536,10 @@ def test_alembic_migrations_cover_parent_chunks_and_jieba_index():
     root = Path(__file__).resolve().parents[1]
     script = ScriptDirectory.from_config(Config(str(root / "alembic.ini")))
     heads = script.get_heads()
-    assert heads == ["a8c4e2f91b30"]
+    # 迁移链保持单头；Java Agent 层表（c5e1d7a3b9f2）追加在 a8c4e2f91b30 之后
+    assert len(heads) == 1
 
-    head_rev = script.get_revision(heads[0])
+    head_rev = script.get_revision("a8c4e2f91b30")
     assert head_rev is not None
     assert head_rev.down_revision == "17925b6e1dbf"
     src = Path(head_rev.path).read_text(encoding="utf-8")

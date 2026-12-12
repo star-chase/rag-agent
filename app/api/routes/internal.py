@@ -1,7 +1,7 @@
 """内部 AI / 模型计算路由（/internal/v1/*）：专供 Java 业务层调用。
 
 职责边界：
-- 仅执行文档摄入调度、多轮指代消解、混合检索、精排与 LLM 普通/流式生成；
+- 仅执行文档摄入调度、多轮指代消解、混合检索、精排（含供 Java Agent 工具调用的纯检索接口）与 LLM 普通/流式生成；
 - 检索与流式生成均采用短会话模式，LLM 调用期间零数据库连接占用；
 - 不写 users / knowledge_bases / conversations / messages 业务表，不直接管理业务会话缓存；
 - 统一由 X-Internal-Token 共享密钥保护，并记录 X-Request-Id 便于跨服务追踪。
@@ -31,8 +31,11 @@ from app.schemas.internal import (
     InternalIngestResponse,
     InternalRagAskRequest,
     InternalRagAskResponse,
+    InternalRagSearchRequest,
+    InternalRagSearchResponse,
+    InternalSearchChunk,
 )
-from app.services import llm_service, query_rewrite_service, rag_service
+from app.services import embedding_service, llm_service, query_rewrite_service, rag_service, rerank_service
 from app.services.ingest_service import process_document
 from app.services.rag_service import REFUSAL_TEXT
 from app.workers.ingest_tasks import process_document_task
@@ -190,6 +193,84 @@ async def internal_contextualize(
         standalone is not None,
     )
     return InternalContextualizeResponse(context_dependent=True, standalone_query=standalone)
+
+
+@router.post(
+    "/rag/search",
+    response_model=InternalRagSearchResponse,
+    dependencies=[Depends(verify_internal_token)],
+)
+async def internal_rag_search(
+    data: InternalRagSearchRequest,
+    request: Request,
+) -> InternalRagSearchResponse:
+    """纯检索（混合检索 + 非 LLM 精排，默认不调用 LLM、不写业务表，且外网模型调用期间不占用 DB 连接）。
+
+    供 Java Agent 层 search_knowledge_base 工具使用：模型能力（embedding / 检索 / 精排）留在 Python，
+    "是否检索、检索什么、如何综合答案" 的决策由 Java 侧 Agent 循环负责。
+    """
+    req_id = _request_id(request)
+    query = data.query.strip()
+    if not query:
+        raise HTTPException(status_code=422, detail="query 不能为空")
+
+    # 短会话 1：先校验知识库归属，越权直接 404，避免浪费 embedding 请求
+    async with AsyncSessionLocal() as db:
+        await _require_owned_kb(db, data.kb_id, data.user_id)
+
+    # 外部 embedding 请求在无 DB 会话状态下执行
+    query_vec = await embedding_service.embed_query(query)
+    resolved_top_k = settings.top_k if data.top_k is None else data.top_k
+
+    # 短会话 2：仅在混合检索 + 父子块回溯阶段短暂持有 DB 连接
+    async with AsyncSessionLocal() as db:
+        candidates, rerank_query, _, rewrite_applied, rewritten_query = (
+            await rag_service.retrieve_candidates_for_rerank(
+                db,
+                data.kb_id,
+                query,
+                resolved_top_k,
+                query_vec=query_vec,
+                allow_rewrite=data.allow_rewrite,
+            )
+        )
+
+    # 外部精排在 DB 会话关闭后执行，且纯检索禁用 Python 侧 LLM 精排（保留 cross_encoder / rrf）
+    if candidates:
+        reranked = await rerank_service.rerank(
+            rerank_query,
+            candidates,
+            resolved_top_k,
+            allow_llm=False,
+        )
+        final_chunks = [item.chunk for item in reranked]
+    else:
+        final_chunks = []
+
+    chunks = [
+        InternalSearchChunk(
+            index=i,
+            chunk_id=item.chunk.id,
+            document_id=item.chunk.document_id,
+            filename=(item.chunk.meta or {}).get("filename", ""),
+            content=item.context_content[: data.max_chars_per_chunk],
+            score=round(item.score, 4),
+        )
+        for i, item in enumerate(final_chunks, start=1)
+    ]
+    logger.info(
+        "[req={}] internal rag search kb_id={} hits={} rewrite={}",
+        req_id,
+        data.kb_id,
+        len(chunks),
+        rewrite_applied,
+    )
+    return InternalRagSearchResponse(
+        chunks=chunks,
+        sources=rag_service.format_sources(final_chunks),
+        rewrite_applied=rewrite_applied,
+        rewritten_query=rewritten_query,
+    )
 
 
 @router.post(

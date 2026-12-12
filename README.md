@@ -67,6 +67,17 @@
 | **Java 业务层**（`java-service/`，`:8080`） | Spring Boot 3.4 / Java 21 / Maven / MyBatis-Plus / RestClient & WebClient / Auth0 JWT / MinIO | 对外统一网关与业务底座：认证鉴权（与 PyJWT/bcrypt 互通）、多租户隔离（越权 404）、知识库与文档管理、对象存储、会话与消息持久化、Redis 滑动窗口 Lua 限流、多轮隔离热点缓存、两段短事务 SSE 透传、同源静态前端托管与 `/mcp` 代理 |
 | **Python AI/模型层**（`app/`，`:8000`） | FastAPI / SQLAlchemy Async / Celery / pypdf / httpx | 专注 AI 计算与模型调用：`/internal/v1/*` 内部接口（`X-Internal-Token` 鉴权）、PDF/MD/TXT 解析、结构化递归/父子块分块、Embedding 分批向量化、pgvector + pg_jieba 单条 CTE 混合检索、多轮指代消解、条件改写、精排与 LLM 普通/流式生成（同时完整保留原对外路由、MCP、评测与测试兼容） |
 
+### Java 原生 Agent 层（`/api/v1/agent/*`）
+
+AI 决策循环跑在 Java 业务侧：手写的 OpenAI 兼容 function calling 循环（默认 DeepSeek，模型名走 `AGENT_LLM_MODEL` 配置），工具在 Java 进程内直接调业务 Service、天然带当前用户的租户与权限；Python 只提供纯检索 `/internal/v1/rag/search`（混合检索 + 精排，不调 LLM）。
+
+- 工具：`search_knowledge_base`、`list_my_knowledge_bases`、`retry_failed_document`（写操作，只生成待确认操作，需用户调 `/agent/actions/{token}/confirm`，幂等 + 行锁 + 同事务审计）、`get_conversation_history`
+- 防护：最大步数 / 工具调用预算 / 总超时与单次超时 / 参数校验 / 工具异常不外泄；每次运行记录到 `agent_runs`（步数、工具调用、耗时、模型返回的 token 用量）
+- 接口：`POST /agent/chat`、`POST /agent/chat-stream`（SSE）、`POST /agent/actions/{token}/confirm|cancel`、`GET /agent/runs/{id}`
+- 密钥只从环境变量 `AGENT_LLM_API_KEY` / `DEEPSEEK_API_KEY` 读取；未配置时 `/agent/**` 返回 503
+
+设计、选型理由、安全与事务边界、测试与真实环境冒烟结果（含条件）见 [docs/java-agent-layer.md](docs/java-agent-layer.md)。
+
 ## 🧱 技术栈
 
 - **Java 业务层**：Java 21 / Spring Boot 3.4 / Maven / MyBatis-Plus 3.5 / Spring WebClient & RestClient / Auth0 JWT / BCrypt / MinIO SDK / SpringDoc OpenAPI（`/docs`）
