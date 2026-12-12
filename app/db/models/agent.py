@@ -16,6 +16,9 @@ class AgentRun(TimestampMixin, Base):
     """一次 Agent 运行（一次用户提问触发的完整决策循环）的可观测记录。"""
 
     __tablename__ = "agent_runs"
+    __table_args__ = (
+        Index("ix_agent_runs_user_created", "user_id", "created_at"),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False)

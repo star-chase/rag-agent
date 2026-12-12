@@ -92,6 +92,8 @@ CREATE TABLE IF NOT EXISTS agent_runs (
     updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+CREATE INDEX IF NOT EXISTS ix_agent_runs_user_created ON agent_runs (user_id, created_at);
+
 CREATE TABLE IF NOT EXISTS agent_pending_actions (
     id BIGSERIAL PRIMARY KEY,
     action_token VARCHAR(64) NOT NULL UNIQUE,

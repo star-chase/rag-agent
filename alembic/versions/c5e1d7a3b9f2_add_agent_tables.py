@@ -50,6 +50,7 @@ def upgrade() -> None:
         sa.PrimaryKeyConstraint("id"),
     )
     op.create_index(op.f("ix_agent_runs_user_id"), "agent_runs", ["user_id"], unique=False)
+    op.create_index("ix_agent_runs_user_created", "agent_runs", ["user_id", "created_at"], unique=False)
     op.create_index(op.f("ix_agent_runs_conversation_id"), "agent_runs", ["conversation_id"], unique=False)
 
     op.create_table(
@@ -106,5 +107,6 @@ def downgrade() -> None:
     op.drop_index(op.f("ix_agent_pending_actions_user_id"), table_name="agent_pending_actions")
     op.drop_table("agent_pending_actions")
     op.drop_index(op.f("ix_agent_runs_conversation_id"), table_name="agent_runs")
+    op.drop_index("ix_agent_runs_user_created", table_name="agent_runs")
     op.drop_index(op.f("ix_agent_runs_user_id"), table_name="agent_runs")
     op.drop_table("agent_runs")

@@ -13,6 +13,8 @@ import com.ragagent.mapper.AgentPendingActionMapper;
 import com.ragagent.mapper.AuditLogMapper;
 import com.ragagent.mapper.DocumentMapper;
 import com.ragagent.service.DocumentService;
+import com.ragagent.service.DocumentService.IngestDispatchResult;
+import com.ragagent.service.RateLimitService;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
@@ -47,6 +49,7 @@ public class AgentActionService {
     private final AgentPendingActionMapper pendingActionMapper;
     private final AuditLogMapper auditLogMapper;
     private final DocumentService documentService;
+    private final RateLimitService rateLimitService;
     private final TransactionTemplate transactionTemplate;
     private final AgentProperties properties;
     /** 提议事务带超时（= 单工具超时）：写工具在 Agent 线程同步执行，慢事务回滚而不是在后台悄悄提交。 */
@@ -57,6 +60,7 @@ public class AgentActionService {
             AgentPendingActionMapper pendingActionMapper,
             AuditLogMapper auditLogMapper,
             DocumentService documentService,
+            RateLimitService rateLimitService,
             TransactionTemplate transactionTemplate,
             AgentProperties properties
     ) {
@@ -64,6 +68,7 @@ public class AgentActionService {
         this.pendingActionMapper = pendingActionMapper;
         this.auditLogMapper = auditLogMapper;
         this.documentService = documentService;
+        this.rateLimitService = rateLimitService;
         this.transactionTemplate = transactionTemplate;
         this.properties = properties;
         this.proposeTx = new TransactionTemplate(transactionTemplate.getTransactionManager());
@@ -80,7 +85,8 @@ public class AgentActionService {
             if (existing == null) {
                 throw ApiException.conflict("操作正在处理中，请稍后重试");
             }
-            return PendingActionOut.from(existing, describe(existing.getResourceId(), null));
+            DocumentEntity doc = documentMapper.findOwnedById(existing.getResourceId(), ctx.userId());
+            return PendingActionOut.from(existing, describe(existing.getResourceId(), doc == null ? null : doc.getFilename()));
         }
     }
 
@@ -115,8 +121,9 @@ public class AgentActionService {
         return PendingActionOut.from(action, describe(documentId, doc.getFilename()));
     }
 
-    /** 用户确认执行。幂等：已执行/已拒绝的 action 再次确认直接重放结果。 */
+    /** 用户确认执行。幂等：已执行/已失败/已拒绝的 action 再次确认直接重放结果。 */
     public ActionResultOut confirm(Long userId, String actionToken) {
+        rateLimitService.checkRateLimit(userId);
         requireTokenFormat(actionToken);
         ConfirmOutcome outcome = transactionTemplate.execute(status -> doConfirm(userId, actionToken));
         if (outcome == null) {
@@ -133,9 +140,25 @@ public class AgentActionService {
         }
         String docStatus = outcome.document() == null ? null : outcome.document().getStatus();
         if (outcome.dispatch()) {
-            // 事务已提交，Python 能看到 pending；摄入失败会被 DocumentService 补偿为 failed
-            DocumentEntity after = documentService.dispatchIngestAndResolve(outcome.document(), userId);
+            // 事务已提交，Python 能看到 pending；派发失败会被 DocumentService 补偿为 failed，此处同步回写 action 状态与审计
+            IngestDispatchResult dispatch = documentService.dispatchIngestWithOutcome(outcome.document(), userId);
+            DocumentEntity after = dispatch.document();
             docStatus = after.getStatus();
+            if (!dispatch.dispatched()) {
+                String failMsg = "提交摄入失败，文档已恢复为 failed，请重新发起重试";
+                transactionTemplate.executeWithoutResult(status -> {
+                    AgentPendingActionEntity failed = new AgentPendingActionEntity();
+                    failed.setId(action.getId());
+                    failed.setStatus(AgentPendingActionEntity.STATUS_FAILED);
+                    failed.setResultMessage(failMsg);
+                    pendingActionMapper.updateById(failed);
+                    audit(userId, "system", "document.retry_ingest_dispatch_failed",
+                            action.getResourceId(), action.getAgentRunId(), action.getId(),
+                            after.getErrorMessage());
+                });
+                return new ActionResultOut(actionToken, AgentPendingActionEntity.STATUS_FAILED, false, failMsg,
+                        action.getResourceId(), docStatus);
+            }
         }
         return new ActionResultOut(actionToken, action.getStatus(), false, action.getResultMessage(),
                 action.getResourceId(), docStatus);
@@ -147,7 +170,9 @@ public class AgentActionService {
             return ConfirmOutcome.error(ApiException.notFound("待确认操作不存在"));
         }
         switch (action.getStatus()) {
-            case AgentPendingActionEntity.STATUS_EXECUTED, AgentPendingActionEntity.STATUS_REJECTED -> {
+            case AgentPendingActionEntity.STATUS_EXECUTED,
+                    AgentPendingActionEntity.STATUS_FAILED,
+                    AgentPendingActionEntity.STATUS_REJECTED -> {
                 return ConfirmOutcome.replay(action);
             }
             case AgentPendingActionEntity.STATUS_CANCELLED -> {
@@ -201,6 +226,7 @@ public class AgentActionService {
     }
 
     public ActionResultOut cancel(Long userId, String actionToken) {
+        rateLimitService.checkRateLimit(userId);
         requireTokenFormat(actionToken);
         ConfirmOutcome outcome = transactionTemplate.execute(status -> {
             AgentPendingActionEntity action = pendingActionMapper.selectOwnedForUpdate(actionToken, userId);
@@ -231,12 +257,7 @@ public class AgentActionService {
     }
 
     private void expireStale(Long userId, Long documentId, OffsetDateTime now) {
-        List<AgentPendingActionEntity> stale = pendingActionMapper.selectList(openQuery(userId, documentId)
-                .le(AgentPendingActionEntity::getExpiresAt, now));
-        for (AgentPendingActionEntity s : stale) {
-            s.setStatus(AgentPendingActionEntity.STATUS_EXPIRED);
-            pendingActionMapper.updateById(s);
-        }
+        pendingActionMapper.expireStale(userId, TOOL_RETRY_DOCUMENT, documentId, now);
     }
 
     private AgentPendingActionEntity findOpen(Long userId, Long documentId, OffsetDateTime now) {

@@ -65,26 +65,38 @@ public class ListKnowledgeBasesTool implements AgentTool {
         Map<String, Object> out = new LinkedHashMap<>();
         if (kbId != null) {
             KnowledgeBaseEntity kb = knowledgeBaseService.requireOwned(kbId, ctx.userId());
-            List<DocumentOut> docs = documentService.listDocuments(kb.getId(), ctx.userId());
+            List<DocumentOut> docs = documentService
+                    .listDocumentsByKbIds(List.of(kb.getId()), ctx.userId(), status, MAX_DOCS_SINGLE_KB + 1)
+                    .getOrDefault(kb.getId(), List.of());
+            boolean truncated = docs.size() > MAX_DOCS_SINGLE_KB;
+            List<Map<String, Object>> view = docsView(docs, MAX_DOCS_SINGLE_KB);
             out.put("knowledge_base", Map.of("id", kb.getId(), "name", kb.getName()));
-            out.put("document_count", docs.size());
-            out.put("documents", docsView(docs, status, MAX_DOCS_SINGLE_KB));
+            out.put("document_count", view.size());
+            out.put("documents", view);
+            if (truncated) {
+                out.put("truncated", true);
+            }
             return out;
         }
         List<KnowledgeBaseWithStats> kbs = knowledgeBaseService.listKnowledgeBases(ctx.userId());
         List<KnowledgeBaseWithStats> shown = kbs.stream().limit(MAX_KBS).toList();
-        // 一次查询拿全部知识库的文档，避免逐库 N+1
+        // 一次查询下推 owner/status/每库上限，避免 N+1 与大库全表入内存
         Map<Long, List<DocumentOut>> docsByKb = documentService.listDocumentsByKbIds(
-                shown.stream().map(KnowledgeBaseWithStats::getId).toList(), ctx.userId());
+                shown.stream().map(KnowledgeBaseWithStats::getId).toList(), ctx.userId(), status, MAX_DOCS_PER_KB + 1);
         List<Map<String, Object>> kbViews = new ArrayList<>();
         for (KnowledgeBaseWithStats kb : shown) {
+            List<DocumentOut> kbDocs = docsByKb.getOrDefault(kb.getId(), List.of());
+            boolean docsTruncated = kbDocs.size() > MAX_DOCS_PER_KB;
             Map<String, Object> v = new LinkedHashMap<>();
             v.put("id", kb.getId());
             v.put("name", kb.getName());
             v.put("is_current_conversation_kb", kb.getId().equals(ctx.knowledgeBaseId()));
             v.put("document_count", kb.getDocumentCount());
             v.put("ready_count", kb.getReadyCount());
-            v.put("documents", docsView(docsByKb.getOrDefault(kb.getId(), List.of()), status, MAX_DOCS_PER_KB));
+            v.put("documents", docsView(kbDocs, MAX_DOCS_PER_KB));
+            if (docsTruncated) {
+                v.put("documents_truncated", true);
+            }
             kbViews.add(v);
         }
         out.put("knowledge_base_count", kbs.size());
@@ -95,12 +107,9 @@ public class ListKnowledgeBasesTool implements AgentTool {
         return out;
     }
 
-    private static List<Map<String, Object>> docsView(List<DocumentOut> docs, String status, int limit) {
+    private static List<Map<String, Object>> docsView(List<DocumentOut> docs, int limit) {
         List<Map<String, Object>> list = new ArrayList<>();
         for (DocumentOut d : docs) {
-            if (status != null && !status.equals(d.status())) {
-                continue;
-            }
             if (list.size() >= limit) {
                 break;
             }

@@ -126,8 +126,19 @@ def test_alembic_agent_tables_migration_is_head() -> None:
     assert rev is not None
     assert rev.down_revision == "a8c4e2f91b30"
     src = Path(rev.path).read_text(encoding="utf-8")
-    for table in ("agent_runs", "agent_pending_actions", "audit_logs", "uq_agent_pending_actions_open"):
+    for table in (
+        "agent_runs",
+        "ix_agent_runs_user_created",
+        "agent_pending_actions",
+        "audit_logs",
+        "uq_agent_pending_actions_open",
+    ):
         assert table in src
+
+    from app.db.models import AgentRun
+
+    run_idx = {i.name for i in AgentRun.__table__.indexes}
+    assert "ix_agent_runs_user_created" in run_idx
 
 
 @pytest.mark.asyncio
@@ -137,7 +148,7 @@ async def test_orm_declares_partial_unique_index_for_open_pending_actions(
     auth_headers: dict[str, str],
 ) -> None:
     """create_all 建出的库也带部分唯一索引：同一用户/工具/资源只能有一条 pending，非 pending 不受限。"""
-    from datetime import datetime, timedelta, timezone
+    from datetime import UTC, datetime, timedelta
 
     from sqlalchemy.exc import IntegrityError
 
@@ -150,7 +161,7 @@ async def test_orm_declares_partial_unique_index_for_open_pending_actions(
     kb_resp = await client.post("/api/v1/knowledge-bases", json={"name": "idx-kb"}, headers=auth_headers)
     assert kb_resp.status_code == 201
     user_id = kb_resp.json()["owner_id"]
-    expires = datetime.now(timezone.utc) + timedelta(minutes=10)
+    expires = datetime.now(UTC) + timedelta(minutes=10)
 
     def _row(token: str, status: str) -> AgentPendingAction:
         return AgentPendingAction(
@@ -170,4 +181,46 @@ async def test_orm_declares_partial_unique_index_for_open_pending_actions(
     with pytest.raises(IntegrityError):
         await db_session.commit()
     await db_session.rollback()
+
+
+@pytest.mark.asyncio
+async def test_internal_rag_search_never_calls_python_llm_by_default(
+    client: AsyncClient,
+    db_session: AsyncSession,
+    auth_headers: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """即使全局开启 query_rewrite + llm_mode=real + rerank_mode=llm，纯检索默认也不调用 Python LLM。"""
+    from app.services import llm_service
+
+    kb, _ = await _create_ingested_kb(client, db_session, auth_headers)
+
+    async def _forbid_llm(*args, **kwargs):
+        raise AssertionError("internal_rag_search must not invoke Python llm_service.chat by default")
+
+    monkeypatch.setattr(settings, "query_rewrite_enabled", True)
+    monkeypatch.setattr(settings, "llm_mode", "real")
+    monkeypatch.setattr(settings, "rerank_mode", "llm")
+    monkeypatch.setattr(llm_service, "chat", _forbid_llm)
+
+    # 1) 命中知识库（验证不触发 LLM rerank）
+    resp = await client.post(
+        "/internal/v1/rag/search",
+        json={"kb_id": kb["id"], "user_id": kb["owner_id"], "query": "差旅报销"},
+        headers=_internal_headers(),
+    )
+    assert resp.status_code == 200
+    assert len(resp.json()["chunks"]) >= 1
+    assert resp.json()["rewrite_applied"] is False
+
+    # 2) 空知识库（验证不触发 LLM query rewrite）
+    empty_kb = (await client.post("/api/v1/knowledge-bases", json={"name": "no-llm-empty"}, headers=auth_headers)).json()
+    empty_resp = await client.post(
+        "/internal/v1/rag/search",
+        json={"kb_id": empty_kb["id"], "user_id": empty_kb["owner_id"], "query": "完全无关的问题"},
+        headers=_internal_headers(),
+    )
+    assert empty_resp.status_code == 200
+    assert empty_resp.json()["chunks"] == []
+    assert empty_resp.json()["rewrite_applied"] is False
 

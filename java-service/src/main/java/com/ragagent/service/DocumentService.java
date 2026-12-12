@@ -131,20 +131,28 @@ public class DocumentService {
         return DocumentOut.from(dispatchIngestAndResolve(reset, ownerId));
     }
 
+    /** 触发摄入后的结果：dispatched=false 表示调用 Python 派发本身失败并已补偿回 failed。 */
+    public record IngestDispatchResult(DocumentEntity document, boolean dispatched) {
+    }
+
     /**
      * 触发 Python 摄入并回读最新状态；调用方必须已提交把文档置为 pending 的事务（Python 需要立即可见）。
      * 失败时补偿为 failed。也被 Agent 确认重试的流程复用。
      */
     public DocumentEntity dispatchIngestAndResolve(DocumentEntity doc, Long ownerId) {
+        return dispatchIngestWithOutcome(doc, ownerId).document();
+    }
+
+    public IngestDispatchResult dispatchIngestWithOutcome(DocumentEntity doc, Long ownerId) {
         try {
             IngestResponse ingestResp = pythonAiClient.triggerIngest(doc.getId(), ownerId, null);
             if (ingestResp != null && "sync".equalsIgnoreCase(ingestResp.mode())) {
                 DocumentEntity refreshed = documentMapper.selectById(doc.getId());
                 if (refreshed != null) {
-                    return refreshed;
+                    return new IngestDispatchResult(refreshed, true);
                 }
             }
-            return doc;
+            return new IngestDispatchResult(doc, true);
         } catch (RuntimeException ex) {
             log.error("Failed to dispatch ingest for doc_id={}: {}", doc.getId(), ex.getMessage());
             DocumentEntity failedDoc = transactionTemplate.execute(status -> {
@@ -158,11 +166,11 @@ public class DocumentService {
                 return failed;
             });
             if (failedDoc != null) {
-                return failedDoc;
+                return new IngestDispatchResult(failedDoc, false);
             }
             doc.setStatus(DocumentEntity.STATUS_FAILED);
             doc.setErrorMessage(ex.getMessage() != null ? ex.getMessage() : "触发 AI 摄入失败");
-            return doc;
+            return new IngestDispatchResult(doc, false);
         }
     }
 
@@ -177,19 +185,23 @@ public class DocumentService {
     }
 
     /**
-     * 批量列出多个知识库的文档（一次 SQL，避免逐库 N+1）；owner 过滤在 SQL 子查询里，
+     * 批量列出多个知识库的文档（一次 SQL，避免逐库 N+1）；owner 过滤、可选状态过滤与每库条数上限均下推 SQL。
      * 非本人的知识库 ID 会被静默忽略。返回 kbId -> 文档列表（按 id 倒序）。
      */
     public Map<Long, List<DocumentOut>> listDocumentsByKbIds(List<Long> kbIds, Long ownerId) {
+        return listDocumentsByKbIds(kbIds, ownerId, null, 0);
+    }
+
+    public Map<Long, List<DocumentOut>> listDocumentsByKbIds(
+            List<Long> kbIds,
+            Long ownerId,
+            String status,
+            int limitPerKb
+    ) {
         if (kbIds == null || kbIds.isEmpty()) {
             return Map.of();
         }
-        List<DocumentEntity> rows = documentMapper.selectList(
-                new LambdaQueryWrapper<DocumentEntity>()
-                        .in(DocumentEntity::getKnowledgeBaseId, kbIds)
-                        .apply("knowledge_base_id IN (SELECT id FROM knowledge_bases WHERE owner_id = {0})", ownerId)
-                        .orderByDesc(DocumentEntity::getId)
-        );
+        List<DocumentEntity> rows = documentMapper.findByKbIdsWithLimit(kbIds, ownerId, status, limitPerKb);
         Map<Long, List<DocumentOut>> grouped = new LinkedHashMap<>();
         for (DocumentEntity row : rows) {
             grouped.computeIfAbsent(row.getKnowledgeBaseId(), k -> new ArrayList<>()).add(DocumentOut.from(row));

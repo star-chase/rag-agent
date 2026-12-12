@@ -13,6 +13,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import org.springframework.stereotype.Component;
@@ -71,7 +72,8 @@ public class ConversationHistoryTool implements AgentTool {
                 .eq(MessageEntity::getConversationId, ctx.conversationId())
                 .lt(ctx.currentUserMessageId() != null, MessageEntity::getId, ctx.currentUserMessageId())
                 .eq(role != null, MessageEntity::getRole, role)
-                .like(keyword != null, MessageEntity::getContent, keyword)
+                .apply(keyword != null, "LOWER(content) LIKE {0} ESCAPE '\\'",
+                        keyword == null ? null : "%" + escapeLike(keyword.toLowerCase(Locale.ROOT)) + "%")
                 .orderByDesc(MessageEntity::getId)
                 // n 已校验为 1~50 的整数，拼接安全
                 .last("LIMIT " + n);
@@ -91,5 +93,9 @@ public class ConversationHistoryTool implements AgentTool {
         out.put("returned", messages.size());
         out.put("messages", messages);
         return out;
+    }
+
+    static String escapeLike(String raw) {
+        return raw.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_");
     }
 }

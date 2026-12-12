@@ -286,9 +286,12 @@ async def _retrieve_once(
     kb_id: int,
     query: str,
     top_k: int,
+    *,
+    query_vec: list[float] | None = None,
 ) -> tuple[list[RetrievedChunk], int]:
     """执行单轮混合检索（单条 SQL CTE：向量 + 关键词 + RRF + 余弦相似度过滤）。"""
-    query_vec = await embedding_service.embed_query(query)
+    if query_vec is None:
+        query_vec = await embedding_service.embed_query(query)
     # 父子块模式下多召回一档子块，防止兄弟子块合并去重后候选不足
     cand_limit = top_k * 3 if settings.chunk_strategy == "parent_child" else top_k * 2
     fused, kw_count = await _hybrid_search_cte(db, kb_id, query_vec, query, cand_limit=cand_limit)
@@ -401,22 +404,25 @@ def _should_trigger_rewrite(fused: list[RetrievedChunk], keyword_hit_count: int)
     return max_sim < threshold
 
 
-async def search_knowledge_base_with_meta(
+async def retrieve_candidates_for_rerank(
     db: AsyncSession,
     kb_id: int,
     query: str,
     top_k: int | None = None,
     *,
+    query_vec: list[float] | None = None,
     rewriter: QueryRewriter | None = None,
     allow_rewrite: bool = True,
-) -> SearchResult:
-    """混合检索入口：首轮检索 -> 无结果/低质时受限改写 1 次并合并 -> rerank 精排。"""
-    if top_k is None:
-        top_k = settings.top_k
-    if top_k <= 0 or not query.strip():
-        return SearchResult(chunks=[])
+) -> tuple[list[RetrievedChunk], str, bool, bool, str | None]:
+    """执行 DB 检索 + 可选改写 + 父子块回溯，返回待精排候选（便于调用方先释放 DB 连接再外部精排）。"""
+    resolved_top_k = settings.top_k if top_k is None else top_k
+    if resolved_top_k <= 0 or not query.strip():
+        return [], query, False, False, None
 
-    fused_primary, kw_count = await _retrieve_once(db, kb_id, query, top_k)
+    if query_vec is None:
+        fused_primary, kw_count = await _retrieve_once(db, kb_id, query, resolved_top_k)
+    else:
+        fused_primary, kw_count = await _retrieve_once(db, kb_id, query, resolved_top_k, query_vec=query_vec)
     rewrite_llm_called = False
     rewrite_applied = False
     rewritten_query: str | None = None
@@ -429,10 +435,40 @@ async def search_knowledge_base_with_meta(
         if rewritten:
             rewrite_applied = True
             rewritten_query = rewritten
-            fused_secondary, _ = await _retrieve_once(db, kb_id, rewritten, top_k)
-            merge_limit = top_k * 3 if settings.chunk_strategy == "parent_child" else top_k * 2
+            fused_secondary, _ = await _retrieve_once(db, kb_id, rewritten, resolved_top_k)
+            merge_limit = resolved_top_k * 3 if settings.chunk_strategy == "parent_child" else resolved_top_k * 2
             candidates = _merge_candidates(fused_primary, fused_secondary, merge_limit)
 
+    if not candidates:
+        return [], query, rewrite_llm_called, rewrite_applied, rewritten_query
+
+    candidates = await _expand_parent_chunks(db, candidates)
+    rerank_query = rewritten_query if (not fused_primary and rewritten_query) else query
+    return candidates, rerank_query, rewrite_llm_called, rewrite_applied, rewritten_query
+
+
+async def search_knowledge_base_with_meta(
+    db: AsyncSession,
+    kb_id: int,
+    query: str,
+    top_k: int | None = None,
+    *,
+    rewriter: QueryRewriter | None = None,
+    allow_rewrite: bool = True,
+    allow_llm_rerank: bool = True,
+) -> SearchResult:
+    """混合检索入口：首轮检索 -> 无结果/低质时受限改写 1 次并合并 -> rerank 精排。"""
+    resolved_top_k = settings.top_k if top_k is None else top_k
+    candidates, rerank_query, rewrite_llm_called, rewrite_applied, rewritten_query = (
+        await retrieve_candidates_for_rerank(
+            db,
+            kb_id,
+            query,
+            resolved_top_k,
+            rewriter=rewriter,
+            allow_rewrite=allow_rewrite,
+        )
+    )
     if not candidates:
         return SearchResult(
             chunks=[],
@@ -442,10 +478,12 @@ async def search_knowledge_base_with_meta(
             rewritten_query=rewritten_query,
         )
 
-    candidates = await _expand_parent_chunks(db, candidates)
-
-    rerank_query = rewritten_query if (not fused_primary and rewritten_query) else query
-    reranked = await rerank_service.rerank(rerank_query, candidates, top_k)
+    reranked = await rerank_service.rerank(
+        rerank_query,
+        candidates,
+        resolved_top_k,
+        allow_llm=allow_llm_rerank,
+    )
     return SearchResult(
         chunks=[item.chunk for item in reranked],
         rewrite_llm_called=rewrite_llm_called,

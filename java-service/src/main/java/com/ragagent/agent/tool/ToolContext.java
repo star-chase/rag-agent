@@ -6,6 +6,8 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.CancellationException;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 /**
@@ -52,20 +54,87 @@ public class ToolContext {
     }
 
     /**
-     * 登记一条检索引用并返回它在本次运行中的全局编号（从 1 开始，按 chunk_id 去重），
-     * 保证多次检索时模型引用的 [n] 与最终落库的 sources 顺序一致。
+     * 登记一条检索引用并返回它在本次运行中的全局编号（从 1 开始，按 chunk_id 字符串化去重，
+     * 避免 Jackson 反序列化的 Integer 与 Long 错配导致重复编号）。
      */
     public synchronized int addSource(Map<String, Object> source) {
         Object chunkId = source.get("chunk_id");
         if (chunkId != null) {
+            String key = String.valueOf(chunkId);
             for (int i = 0; i < sources.size(); i++) {
-                if (chunkId.equals(sources.get(i).get("chunk_id"))) {
+                Object existing = sources.get(i).get("chunk_id");
+                if (existing != null && key.equals(String.valueOf(existing))) {
                     return i + 1;
                 }
             }
         }
         sources.add(source);
         return sources.size();
+    }
+
+    public synchronized int sourceCount() {
+        return sources.size();
+    }
+
+    /** 回滚一次已超时/取消的读工具在中止瞬间追加的引用，保证落库 sources 与模型看到的工具结果一致。 */
+    public synchronized void rollbackSourcesTo(int size) {
+        while (sources.size() > size) {
+            sources.remove(sources.size() - 1);
+        }
+    }
+
+    /**
+     * 构造受活跃标志保护的上下文视图供异步读工具使用：工具超时后标记 inactive，
+     * 即使后台线程迟到执行到 addSource 也会被拒绝，绝不污染最终 sources。
+     */
+    public ToolContext guarded(BooleanSupplier active) {
+        ToolContext parent = this;
+        return new ToolContext(userId, conversationId, knowledgeBaseId, runId, currentUserMessageId) {
+            @Override
+            public int addSource(Map<String, Object> source) {
+                synchronized (parent) {
+                    if (!active.getAsBoolean() || Thread.currentThread().isInterrupted()) {
+                        throw new CancellationException("tool_timed_out");
+                    }
+                    return parent.addSource(source);
+                }
+            }
+
+            @Override
+            public int sourceCount() {
+                return parent.sourceCount();
+            }
+
+            @Override
+            public void rollbackSourcesTo(int size) {
+                parent.rollbackSourcesTo(size);
+            }
+
+            @Override
+            public List<Map<String, Object>> sources() {
+                return parent.sources();
+            }
+
+            @Override
+            public void addPendingAction(PendingActionOut action) {
+                synchronized (parent) {
+                    if (!active.getAsBoolean() || Thread.currentThread().isInterrupted()) {
+                        throw new CancellationException("tool_timed_out");
+                    }
+                    parent.addPendingAction(action);
+                }
+            }
+
+            @Override
+            public List<PendingActionOut> pendingActions() {
+                return parent.pendingActions();
+            }
+
+            @Override
+            public void onPendingAction(Consumer<PendingActionOut> listener) {
+                parent.onPendingAction(listener);
+            }
+        };
     }
 
     public synchronized List<Map<String, Object>> sources() {

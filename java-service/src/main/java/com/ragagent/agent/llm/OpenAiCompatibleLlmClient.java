@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.ragagent.config.AgentProperties;
+import jakarta.annotation.PreDestroy;
 import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -42,10 +43,11 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
 
     private static final Logger log = LoggerFactory.getLogger(OpenAiCompatibleLlmClient.class);
     private static final ObjectMapper JSON = new ObjectMapper();
-    private static final ExecutorService STREAM_READERS = Executors.newVirtualThreadPerTaskExecutor();
+    private static final long ERROR_PREVIEW_MAX_NANOS = TimeUnit.SECONDS.toNanos(3);
 
     private final AgentProperties properties;
     private final HttpClient httpClient;
+    private final ExecutorService streamReaders = Executors.newVirtualThreadPerTaskExecutor();
 
     public OpenAiCompatibleLlmClient(AgentProperties properties) {
         this.properties = properties;
@@ -55,6 +57,12 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
                 .build();
     }
 
+    @PreDestroy
+    void shutdown() {
+        streamReaders.shutdownNow();
+        httpClient.close();
+    }
+
     @Override
     public String modelName() {
         return properties.getModel();
@@ -62,6 +70,9 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
 
     @Override
     public LlmResponse chat(List<LlmMessage> messages, List<LlmToolSpec> tools, Duration timeout, Consumer<String> onDelta) {
+        if (timeout == null || timeout.isZero() || timeout.isNegative()) {
+            throw new LlmException(LlmException.TIMEOUT, "LLM 调用超时");
+        }
         boolean stream = onDelta != null;
         String body = buildRequestBody(messages, tools, stream);
         String url = properties.getBaseUrl().replaceAll("/+$", "") + "/chat/completions";
@@ -78,7 +89,7 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
                 HttpResponse<Stream<String>> resp = await(
                         httpClient.sendAsync(request, HttpResponse.BodyHandlers.ofLines()), timeout);
                 if (resp.statusCode() / 100 != 2) {
-                    String preview = previewLines(resp.body());
+                    String preview = previewLines(resp.body(), deadline);
                     throw httpError(resp.statusCode(), preview);
                 }
                 return readStreamWithDeadline(resp.body(), onDelta, deadline);
@@ -181,21 +192,24 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
      * 当前线程用"剩余时间"等待；超时则关闭 Stream（取消订阅）+ 中断读线程，并抛 TIMEOUT。
      */
     LlmResponse readStreamWithDeadline(Stream<String> lines, Consumer<String> onDelta, long deadlineNanos) {
+        Object deltaLock = new Object();
         AtomicBoolean abandoned = new AtomicBoolean(false);
         Consumer<String> guarded = piece -> {
-            if (!abandoned.get()) {
-                onDelta.accept(piece);
+            synchronized (deltaLock) {
+                if (!abandoned.get()) {
+                    onDelta.accept(piece);
+                }
             }
         };
-        Future<LlmResponse> reader = STREAM_READERS.submit(() -> parseStream(lines, guarded, deadlineNanos));
+        Future<LlmResponse> reader = streamReaders.submit(() -> parseStream(lines, guarded, deadlineNanos));
         try {
             long remaining = Math.max(0L, deadlineNanos - System.nanoTime());
             return reader.get(remaining, TimeUnit.NANOSECONDS);
         } catch (TimeoutException ex) {
-            abandon(abandoned, lines, reader);
+            abandon(deltaLock, abandoned, lines, reader);
             throw new LlmException(LlmException.TIMEOUT, "LLM 流式响应超时");
         } catch (InterruptedException ex) {
-            abandon(abandoned, lines, reader);
+            abandon(deltaLock, abandoned, lines, reader);
             Thread.currentThread().interrupt();
             throw new LlmException(LlmException.TIMEOUT, "LLM 流式读取被中断");
         } catch (ExecutionException ex) {
@@ -210,8 +224,10 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
         }
     }
 
-    private static void abandon(AtomicBoolean abandoned, Stream<String> lines, Future<?> reader) {
-        abandoned.set(true);
+    private static void abandon(Object deltaLock, AtomicBoolean abandoned, Stream<String> lines, Future<?> reader) {
+        synchronized (deltaLock) {
+            abandoned.set(true);
+        }
         try {
             lines.close();
         } catch (RuntimeException closeEx) {
@@ -226,6 +242,7 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
         String finishReason = null;
         LlmUsage usage = null;
         boolean sawContent = false;
+        boolean sawDone = false;
         try (lines) {
             Iterator<String> it = lines.iterator();
             while (it.hasNext()) {
@@ -241,6 +258,7 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
                     continue;
                 }
                 if ("[DONE]".equals(data)) {
+                    sawDone = true;
                     break;
                 }
                 JsonNode chunk = JSON.readTree(data);
@@ -282,6 +300,9 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
         } catch (java.io.UncheckedIOException ex) {
             throw new LlmException(LlmException.NETWORK, "LLM 流式连接中断", ex);
         }
+        if (!sawDone && finishReason == null) {
+            throw new LlmException(LlmException.NETWORK, "LLM 流式响应未正常结束");
+        }
         List<LlmToolCall> toolCalls = new ArrayList<>();
         for (String[] acc : calls.values()) {
             toolCalls.add(new LlmToolCall(acc[0], acc[1], acc[2]));
@@ -310,7 +331,7 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
 
     private static <T> T await(CompletableFuture<T> future, Duration timeout) {
         try {
-            return future.get(timeout.toMillis(), TimeUnit.MILLISECONDS);
+            return future.get(timeout.toNanos(), TimeUnit.NANOSECONDS);
         } catch (TimeoutException ex) {
             future.cancel(true);
             throw new LlmException(LlmException.TIMEOUT, "LLM 调用超时");
@@ -328,10 +349,31 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
         }
     }
 
-    private static String previewLines(Stream<String> body) {
-        try (body) {
-            return String.join("\n", body.limit(5).toList());
-        } catch (RuntimeException ex) {
+    private String previewLines(Stream<String> body, long deadlineNanos) {
+        long waitNanos = Math.min(Math.max(0L, deadlineNanos - System.nanoTime()), ERROR_PREVIEW_MAX_NANOS);
+        Future<String> reader = streamReaders.submit(() -> {
+            try (body) {
+                return String.join("\n", body.limit(5).toList());
+            }
+        });
+        try {
+            return reader.get(waitNanos, TimeUnit.NANOSECONDS);
+        } catch (TimeoutException | ExecutionException ex) {
+            try {
+                body.close();
+            } catch (RuntimeException ignored) {
+                // ignore
+            }
+            reader.cancel(true);
+            return "";
+        } catch (InterruptedException ex) {
+            try {
+                body.close();
+            } catch (RuntimeException ignored) {
+                // ignore
+            }
+            reader.cancel(true);
+            Thread.currentThread().interrupt();
             return "";
         }
     }

@@ -272,4 +272,32 @@ class AgentConcurrencyIntegrationTest {
         assertThat(ingests(docId)).isEqualTo(1);
         assertThat(auditCount(docId, "document.retry_ingest")).isEqualTo(1);
     }
+
+    @Test
+    void confirmAndRestMutuallyExcludeInBothDirections() throws Exception {
+        Owner o = newOwner();
+
+        // 方向 1：confirm 先胜出 -> executed，REST 必须拿到 409，只触发 1 次摄入
+        long doc1 = insertFailedDoc(o.kbId(), "confirm-first.txt");
+        String tok1 = agentActionService.proposeRetry(
+                new ToolContext(o.userId(), o.convId(), o.kbId(), null, null), doc1, null).actionToken();
+        ActionResultOut confirmFirst = agentActionService.confirm(o.userId(), tok1);
+        assertThat(confirmFirst.status()).isEqualTo("executed");
+        assertThat(confirmFirst.replayed()).isFalse();
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> documentService.retryIngest(doc1, o.userId()))
+                .isInstanceOf(ApiException.class)
+                .satisfies(ex -> assertThat(((ApiException) ex).getStatus().value()).isEqualTo(409));
+        assertThat(ingests(doc1)).isEqualTo(1);
+        assertThat(auditCount(doc1, "document.retry_ingest")).isEqualTo(1);
+
+        // 方向 2：REST 先胜出 -> pending，confirm 必须记为 rejected，只触发 1 次摄入
+        long doc2 = insertFailedDoc(o.kbId(), "rest-first.txt");
+        String tok2 = agentActionService.proposeRetry(
+                new ToolContext(o.userId(), o.convId(), o.kbId(), null, null), doc2, null).actionToken();
+        documentService.retryIngest(doc2, o.userId());
+        ActionResultOut confirmSecond = agentActionService.confirm(o.userId(), tok2);
+        assertThat(confirmSecond.status()).isEqualTo("rejected");
+        assertThat(ingests(doc2)).isEqualTo(1);
+        assertThat(auditCount(doc2, "document.retry_ingest")).isZero();
+    }
 }

@@ -418,6 +418,7 @@ class AgentRunnerTest {
         // 最后一步仍要求工具：不执行，echo 只在前两步各执行一次
         assertThat(echoCalls.get()).isEqualTo(2);
         List<LlmMessage> last = llm.received.get(2);
+        assertThat(last.get(last.size() - 1).role()).isEqualTo("user");
         assertThat(last.get(last.size() - 1).content()).isEqualTo(AgentRunner.FINAL_STEP_NOTE);
         assertThat(last.get(last.size() - 2).role()).isEqualTo("tool");
     }
@@ -541,5 +542,88 @@ class AgentRunnerTest {
         assertThat(proposals.get()).isEqualTo(1);
         String toolMsg = llm.received.get(1).get(llm.received.get(1).size() - 1).content();
         assertThat(toolMsg).contains("\"ok\":true").contains("\"pending\":true");
+    }
+
+    @Test
+    void timedOutReadToolCannotPolluteToolContextSources() throws Exception {
+        props.setToolTimeoutSeconds(1);
+        java.util.concurrent.CountDownLatch attemptedWrite = new java.util.concurrent.CountDownLatch(1);
+        AgentTool lateSourceTool = new AgentTool() {
+            @Override
+            public String name() {
+                return "late_source";
+            }
+
+            @Override
+            public String description() {
+                return "adds source after timeout";
+            }
+
+            @Override
+            public ObjectNode parameters() {
+                return ToolArgs.schema();
+            }
+
+            @Override
+            public Object execute(ToolContext ctx, JsonNode args) {
+                // 先模拟在超时边界前不响应中断，随后尝试写入 source
+                long end = System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(1_250);
+                while (System.nanoTime() < end) {
+                    try {
+                        Thread.sleep(50);
+                    } catch (InterruptedException ignored) {
+                        // 刻意吞掉中断，验证 guarded ToolContext 仍能阻止迟到写入
+                    }
+                }
+                try {
+                    ctx.addSource(Map.of("chunk_id", 999L, "filename", "leaked.md"));
+                } finally {
+                    attemptedWrite.countDown();
+                }
+                return Map.of("ok", true);
+            }
+        };
+        ScriptedLlm llm = new ScriptedLlm()
+                .then(call("c1", "late_source", "{}", null))
+                .then(answer("检索超时了", null));
+        ToolContext ctx = ctx();
+        AgentRunResult res = new AgentRunner(llm, new ToolRegistry(List.of(lateSourceTool)), props)
+                .run(initial(), ctx, AgentListener.NOOP, () -> false);
+
+        assertThat(res.toolCalls().get(0).errorCode()).isEqualTo("tool_timeout");
+        assertThat(attemptedWrite.await(3, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+        assertThat(ctx.sources()).isEmpty();
+    }
+
+    @Test
+    void toolContextDeduplicatesIntegerAndLongChunkIds() {
+        ToolContext ctx = ctx();
+        int ref1 = ctx.addSource(Map.of("chunk_id", Integer.valueOf(501), "filename", "a.md"));
+        int ref2 = ctx.addSource(Map.of("chunk_id", Long.valueOf(501L), "filename", "a.md"));
+        assertThat(ref1).isEqualTo(1);
+        assertThat(ref2).isEqualTo(1);
+        assertThat(ctx.sources()).hasSize(1);
+    }
+
+    @Test
+    void runDeadlineExpiredInMultiToolStepSkipsOnToolCallEvent() {
+        props.setRunTimeoutSeconds(1);
+        props.setToolTimeoutSeconds(10);
+        LlmResponse parallel = new LlmResponse(null, List.of(
+                new LlmToolCall("a", "slow", "{}"),
+                new LlmToolCall("b", "echo", "{\"text\":\"x\"}")), "tool_calls", null);
+        ScriptedLlm llm = new ScriptedLlm().then(parallel).then(answer("never", null));
+        List<String> calledEvents = new ArrayList<>();
+        AgentListener listener = new AgentListener() {
+            @Override
+            public void onToolCall(int step, String toolName, String argumentsPreview) {
+                calledEvents.add(toolName);
+            }
+        };
+        AgentRunResult r = runner(llm).run(initial(), ctx(), listener, () -> false);
+        assertThat(r.status()).isEqualTo("timeout");
+        assertThat(calledEvents).containsExactly("slow");
+        assertThat(r.toolCalls()).extracting(AgentRunResult.ToolCallRecord::errorCode)
+                .containsExactly("tool_timeout", "run_timeout");
     }
 }

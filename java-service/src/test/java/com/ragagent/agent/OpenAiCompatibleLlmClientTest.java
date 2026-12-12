@@ -197,4 +197,65 @@ class OpenAiCompatibleLlmClientTest {
                 new LlmToolCall("call_a", "search_knowledge_base", "{\"query\":\"年假\"}"),
                 new LlmToolCall("call_b", "list_my_knowledge_bases", "{}"));
     }
+
+    @Test
+    void streamingPrematureEofWithoutDoneOrFinishReasonThrowsNetworkError() {
+        String truncatedSse = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"截断\"}}]}\n\n";
+        server.enqueue(new MockResponse().setHeader("Content-Type", "text/event-stream").setBody(truncatedSse));
+
+        assertThatThrownBy(() -> client.chat(List.of(LlmMessage.user("q")), List.of(), Duration.ofSeconds(5), s -> { }))
+                .isInstanceOf(LlmException.class)
+                .extracting(e -> ((LlmException) e).getCode()).isEqualTo(LlmException.NETWORK);
+    }
+
+    @Test
+    void streamingNonSse200BodyThrowsNetworkError() {
+        server.enqueue(new MockResponse().setResponseCode(200)
+                .setHeader("Content-Type", "application/json")
+                .setBody("{\"error\":{\"message\":\"upstream gateway overloaded\"}}"));
+
+        assertThatThrownBy(() -> client.chat(List.of(LlmMessage.user("q")), List.of(), Duration.ofSeconds(5), s -> { }))
+                .isInstanceOf(LlmException.class)
+                .extracting(e -> ((LlmException) e).getCode()).isEqualTo(LlmException.NETWORK);
+    }
+
+    @Test
+    void nonPositiveTimeoutThrowsTimeoutException() {
+        assertThatThrownBy(() -> client.chat(List.of(LlmMessage.user("q")), List.of(), Duration.ZERO, null))
+                .isInstanceOf(LlmException.class)
+                .extracting(e -> ((LlmException) e).getCode()).isEqualTo(LlmException.TIMEOUT);
+        assertThatThrownBy(() -> client.chat(List.of(LlmMessage.user("q")), List.of(), Duration.ofMillis(-5), null))
+                .isInstanceOf(LlmException.class)
+                .extracting(e -> ((LlmException) e).getCode()).isEqualTo(LlmException.TIMEOUT);
+    }
+
+    @Test
+    void streamingErrorWithStalledBodyDoesNotHang() throws Exception {
+        try (java.net.ServerSocket ss = new java.net.ServerSocket(0, 1, java.net.InetAddress.getLoopbackAddress())) {
+            Thread fake = Thread.ofVirtual().start(() -> {
+                try (java.net.Socket s = ss.accept()) {
+                    s.getInputStream().read(new byte[65536]);
+                    java.io.OutputStream out = s.getOutputStream();
+                    out.write("HTTP/1.1 502 Bad Gateway\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\n"
+                            .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    out.flush();
+                    Thread.sleep(5_000);
+                } catch (Exception ignored) {
+                }
+            });
+            AgentProperties props = new AgentProperties();
+            props.setBaseUrl("http://127.0.0.1:" + ss.getLocalPort() + "/v1");
+            props.setApiKey("sk-unit-test-key");
+            props.setModel("deepseek-chat");
+            OpenAiCompatibleLlmClient stallClient = new OpenAiCompatibleLlmClient(props);
+            long t0 = System.nanoTime();
+
+            assertThatThrownBy(() -> stallClient.chat(List.of(LlmMessage.user("q")), List.of(), Duration.ofMillis(600), s -> { }))
+                    .isInstanceOf(LlmException.class)
+                    .extracting(e -> ((LlmException) e).getCode()).isEqualTo(LlmException.HTTP_ERROR);
+
+            assertThat(Duration.ofNanos(System.nanoTime() - t0)).isLessThan(Duration.ofSeconds(2));
+            fake.interrupt();
+        }
+    }
 }

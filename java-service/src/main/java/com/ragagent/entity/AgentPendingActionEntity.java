@@ -12,6 +12,7 @@ import java.time.OffsetDateTime;
 public class AgentPendingActionEntity {
     public static final String STATUS_PENDING = "pending";
     public static final String STATUS_EXECUTED = "executed";
+    public static final String STATUS_FAILED = "failed";
     public static final String STATUS_REJECTED = "rejected";
     public static final String STATUS_CANCELLED = "cancelled";
     public static final String STATUS_EXPIRED = "expired";

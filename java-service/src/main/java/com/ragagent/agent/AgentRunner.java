@@ -24,12 +24,14 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -103,9 +105,9 @@ public class AgentRunner {
             boolean finalStep = st.steps >= properties.getMaxSteps();
             List<LlmMessage> callMessages = messages;
             if (finalStep && st.steps > 1) {
-                // 最后一步：提示模型基于已有工具结果直接作答，避免上一步的工具结果被白白丢弃
+                // 最后一步：用 user 角色提示基于已有工具结果直接作答（兼容禁止在首条之后出现 system 角色的 OpenAI 兼容服务端）
                 callMessages = new ArrayList<>(messages);
-                callMessages.add(LlmMessage.system(FINAL_STEP_NOTE));
+                callMessages.add(LlmMessage.user(FINAL_STEP_NOTE));
             }
             Duration llmTimeout = Duration.ofNanos(Math.min(remaining,
                     TimeUnit.SECONDS.toNanos(properties.getLlmTimeoutSeconds())));
@@ -140,19 +142,25 @@ public class AgentRunner {
 
             List<LlmToolCall> calls = normalizeIds(resp.toolCalls());
             messages.add(LlmMessage.assistantToolCalls(resp.content(), calls));
+            boolean runTimedOutInStep = false;
             for (LlmToolCall call : calls) {
                 // 一步里可能有多个工具调用：每个执行前都检查取消与总超时
                 if (isCancelled.getAsBoolean()) {
                     return st.result("cancelled", null, true, "client_disconnected");
                 }
                 String preview = ToolArgs.truncate(call.arguments(), ARG_PREVIEW_CHARS);
-                l.onToolCall(st.steps, call.name(), preview);
                 long t0 = System.nanoTime();
                 long toolRemaining = deadline - t0;
-                ToolOutcome outcome;
                 if (toolRemaining <= 0) {
-                    outcome = ToolOutcome.error("run_timeout", "本次运行的总时长已用尽，该工具未执行");
-                } else if (st.toolCallCount >= properties.getMaxToolCalls()) {
+                    // 总超时后不再发伪 tool_call 事件，直接记录未执行工具为 run_timeout
+                    runTimedOutInStep = true;
+                    st.records.add(new ToolCallRecord(st.steps, call.name(), preview, false, "run_timeout", 0L));
+                    l.onToolResult(st.steps, call.name(), false, "run_timeout", 0L);
+                    continue;
+                }
+                l.onToolCall(st.steps, call.name(), preview);
+                ToolOutcome outcome;
+                if (st.toolCallCount >= properties.getMaxToolCalls()) {
                     outcome = ToolOutcome.error("tool_budget_exceeded", "本次运行的工具调用次数已达上限，请直接根据已有信息回答");
                 } else {
                     st.toolCallCount++;
@@ -163,6 +171,9 @@ public class AgentRunner {
                 st.records.add(new ToolCallRecord(st.steps, call.name(), preview, outcome.ok(), outcome.errorCode(), latency));
                 l.onToolResult(st.steps, call.name(), outcome.ok(), outcome.errorCode(), latency);
                 messages.add(LlmMessage.tool(call.id(), outcome.content()));
+            }
+            if (runTimedOutInStep) {
+                return st.result("timeout", TIMEOUT_ANSWER, true, "run_timeout");
             }
         }
     }
@@ -198,12 +209,15 @@ public class AgentRunner {
         }
         Map<String, String> mdc = MDC.getCopyOfContextMap();
         final JsonNode finalArgs = args;
+        final int sourcesBefore = ctx.sourceCount();
+        final AtomicBoolean active = new AtomicBoolean(true);
+        final ToolContext guardedCtx = ctx.guarded(active::get);
         Future<Object> future = toolExecutor.submit(() -> {
             if (mdc != null) {
                 MDC.setContextMap(mdc);
             }
             try {
-                return tool.execute(ctx, finalArgs);
+                return tool.execute(guardedCtx, finalArgs);
             } finally {
                 MDC.clear();
             }
@@ -212,14 +226,29 @@ public class AgentRunner {
             Object data = future.get(Math.max(0L, timeoutNanos), TimeUnit.NANOSECONDS);
             return ToolOutcome.ok(serialize(data));
         } catch (TimeoutException ex) {
+            synchronized (ctx) {
+                active.set(false);
+                ctx.rollbackSourcesTo(sourcesBefore);
+            }
             future.cancel(true);
             log.warn("Agent run_id={} tool={} timed out", ctx.runId(), tool.name());
             return ToolOutcome.error("tool_timeout", "工具执行超时");
         } catch (InterruptedException ex) {
+            synchronized (ctx) {
+                active.set(false);
+                ctx.rollbackSourcesTo(sourcesBefore);
+            }
             future.cancel(true);
             Thread.currentThread().interrupt();
             return ToolOutcome.error("tool_interrupted", "工具执行被中断");
         } catch (ExecutionException ex) {
+            synchronized (ctx) {
+                active.set(false);
+                ctx.rollbackSourcesTo(sourcesBefore);
+            }
+            if (ex.getCause() instanceof CancellationException) {
+                return ToolOutcome.error("tool_timeout", "工具执行超时");
+            }
             return mapToolException(ctx, tool, ex.getCause());
         }
     }

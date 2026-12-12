@@ -41,6 +41,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -91,7 +92,9 @@ public class AgentService {
         this.messageMapper = messageMapper;
         this.agentRunMapper = agentRunMapper;
         this.transactionTemplate = transactionTemplate;
-        this.streamTimeoutMs = ragProperties.getAi().getStreamTimeoutSeconds() * 1000L;
+        this.streamTimeoutMs = Math.max(
+                ragProperties.getAi().getStreamTimeoutSeconds() * 1000L,
+                (agentProperties.getRunTimeoutSeconds() + 30L) * 1000L);
     }
 
     @PreDestroy
@@ -101,9 +104,15 @@ public class AgentService {
 
     public AgentChatResponse chat(UserEntity user, AgentChatRequest request) {
         Prepared p = prepare(user, request);
-        AgentRunResult result = agentRunner.run(p.messages(), p.ctx(), AgentListener.NOOP, () -> false);
-        Long messageId = finish(p, result);
-        return toResponse(p, result, messageId);
+        try {
+            AgentRunResult result = agentRunner.run(p.messages(), p.ctx(), AgentListener.NOOP, () -> false);
+            Long messageId = finish(p, result);
+            return toResponse(p, result, messageId);
+        } catch (RuntimeException ex) {
+            log.error("Agent run_id={} failed", p.runId(), ex);
+            markFailed(p.runId());
+            throw ex;
+        }
     }
 
     public SseEmitter chatStream(UserEntity user, AgentChatRequest request) {
@@ -201,6 +210,7 @@ public class AgentService {
     }
 
     public AgentRunOut getRun(Long userId, Long runId) {
+        rateLimitService.checkRateLimit(userId);
         AgentRunEntity run = agentRunMapper.selectOne(new LambdaQueryWrapper<AgentRunEntity>()
                 .eq(AgentRunEntity::getId, runId)
                 .eq(AgentRunEntity::getUserId, userId));
@@ -289,15 +299,8 @@ public class AgentService {
     }
 
     private Long finish(Prepared p, AgentRunResult result) {
-        return transactionTemplate.execute(status -> {
-            Long messageId = null;
-            // 兜底文案（超时/失败/超步数）不落库：否则下一轮会被当作 assistant 历史再喂给模型
-            boolean persistAnswer = !"cancelled".equals(result.status()) && !result.fallback()
-                    && result.answer() != null && !result.answer().isBlank();
-            if (persistAnswer) {
-                List<Map<String, Object>> sources = p.ctx().sources();
-                messageId = saveMessage(p.convId(), "assistant", result.answer(), sources.isEmpty() ? null : sources).getId();
-            }
+        // 先独立短事务持久化 agent_runs 观测与 token 用量：即使会话在运行期间被并发删除，观测与预算计费也不回滚
+        transactionTemplate.executeWithoutResult(status -> {
             AgentRunEntity run = new AgentRunEntity();
             run.setId(p.runId());
             run.setStatus(result.status());
@@ -313,11 +316,27 @@ public class AgentService {
             run.setLatencyMs(result.latencyMs());
             run.setErrorCode(result.errorCode());
             agentRunMapper.updateById(run);
-            log.info("Agent run_id={} status={} steps={} tool_calls={} latency_ms={} total_tokens={}",
-                    p.runId(), result.status(), result.steps(), result.toolCalls().size(), result.latencyMs(),
-                    usage == null ? null : usage.totalTokens());
-            return messageId;
         });
+        Long messageId = null;
+        // 兜底文案（超时/失败/超步数）不落库：否则下一轮会被当作 assistant 历史再喂给模型
+        boolean persistAnswer = !"cancelled".equals(result.status()) && !result.fallback()
+                && result.answer() != null && !result.answer().isBlank();
+        if (persistAnswer) {
+            List<Map<String, Object>> sources = p.ctx().sources();
+            try {
+                messageId = transactionTemplate.execute(status ->
+                        saveMessage(p.convId(), "assistant", result.answer(), sources.isEmpty() ? null : sources).getId());
+            } catch (DataIntegrityViolationException ex) {
+                // 会话在 Agent 运行期间被并发删除时外键违例：忽略消息落库，保留已提交的 agent_runs 记录
+                log.warn("Conversation {} removed during agent run {}, skip persisting assistant message",
+                        p.convId(), p.runId());
+            }
+        }
+        LlmUsage usage = result.usage();
+        log.info("Agent run_id={} status={} steps={} tool_calls={} latency_ms={} total_tokens={}",
+                p.runId(), result.status(), result.steps(), result.toolCalls().size(), result.latencyMs(),
+                usage == null ? null : usage.totalTokens());
+        return messageId;
     }
 
     private void markFailed(Long runId) {

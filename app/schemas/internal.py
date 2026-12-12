@@ -68,13 +68,14 @@ class InternalRagAskResponse(BaseModel):
 
 
 class InternalRagSearchRequest(BaseModel):
-    """纯检索请求（不调用 LLM）：供 Java Agent 层的 search_knowledge_base 工具使用；必须校验 kb 归属。"""
+    """纯检索请求（默认不调用 LLM）：供 Java Agent 层的 search_knowledge_base 工具使用；必须校验 kb 归属。"""
 
     kb_id: int = Field(gt=0)
     user_id: int = Field(gt=0)
     query: str = Field(min_length=1, max_length=2000)
     top_k: int | None = Field(default=None, ge=1, le=10)
     max_chars_per_chunk: int = Field(default=800, ge=100, le=4000)
+    allow_rewrite: bool = False
 
 
 class InternalSearchChunk(BaseModel):

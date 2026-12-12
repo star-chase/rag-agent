@@ -85,6 +85,7 @@ rag:
     max-tool-result-chars: 6000
     history-messages: 6
     pending-action-ttl-minutes: 10
+    daily-token-limit: ${AGENT_DAILY_TOKEN_LIMIT:0}
 
 logging:
   pattern:

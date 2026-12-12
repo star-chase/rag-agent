@@ -11,7 +11,7 @@ import uuid
 import httpx
 
 J = "http://127.0.0.1:8080/api/v1"
-c = httpx.Client(timeout=180)
+c = httpx.Client(timeout=180, trust_env=False)
 out = {"checks": {}, "runs": []}
 
 
@@ -116,6 +116,9 @@ check("messages persisted (3 turns -> 6 rows)", len(msgs) == 6, len(msgs))
 
 out["elapsed_s"] = round(time.time() - t0, 1)
 out["bad_doc_id"] = bad["id"]
-json.dump(out, open(sys.argv[1] if len(sys.argv) > 1 else "agent-smoke-result.json", "w"), ensure_ascii=False, indent=2)
+out_path = sys.argv[1] if len(sys.argv) > 1 else "agent-smoke-result.json"
+with open(out_path, "w", encoding="utf-8") as fp:
+    json.dump(out, fp, ensure_ascii=False, indent=2)
+c.close()
 print(json.dumps(out["runs"], ensure_ascii=False, indent=1))
 print("passed", sum(out["checks"].values()), "/", len(out["checks"]))

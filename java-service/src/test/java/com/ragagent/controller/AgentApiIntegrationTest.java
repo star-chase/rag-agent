@@ -5,6 +5,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.asyncDispatch;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -94,6 +95,7 @@ class AgentApiIntegrationTest {
     private final Deque<LlmResponse> script = new ArrayDeque<>();
     private final List<List<LlmMessage>> llmInputs = new ArrayList<>();
     private RuntimeException failNext;
+    private Runnable onNextLlmCall;
 
     @Autowired
     private com.ragagent.config.AgentProperties agentProperties;
@@ -127,6 +129,11 @@ class AgentApiIntegrationTest {
         when(llmClient.chat(any(), any(), any(), any())).thenAnswer(inv -> {
             List<LlmMessage> msgs = inv.getArgument(0);
             llmInputs.add(List.copyOf(msgs));
+            if (onNextLlmCall != null) {
+                Runnable hook = onNextLlmCall;
+                onNextLlmCall = null;
+                hook.run();
+            }
             if (failNext != null) {
                 RuntimeException ex = failNext;
                 failNext = null;
@@ -556,5 +563,150 @@ class AgentApiIntegrationTest {
         } finally {
             agentProperties.setDailyTokenLimit(0);
         }
+    }
+
+    @Test
+    void confirmDispatchFailureMarksActionFailedAndAllowsRepropose() throws Exception {
+        String token = registerAndLogin("agent-ivan@example.com");
+        long kb = createKb(token, "派发失败库");
+        long conv = createConversation(token, kb);
+        long doc = insertDoc(kb, "broken-dispatch.txt", DocumentEntity.STATUS_FAILED);
+
+        script.add(toolCall("w1", "retry_failed_document", "{\"document_id\":" + doc + "}"));
+        script.add(answer("请确认重试。"));
+        String actionToken = agentChat(token, conv, "重试文档").get("pending_actions").get(0).get("action_token").asText();
+
+        // Python 摄入派发失败（500）：文档补偿回 failed，action 必须记为 failed 且不谎称已提交
+        mockAiServer.enqueue(new MockResponse().setResponseCode(500).setBody("{\"detail\":\"broker down\"}"));
+        mockMvc.perform(post("/api/v1/agent/actions/" + actionToken + "/confirm").header(HttpHeaders.AUTHORIZATION, token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("failed"))
+                .andExpect(jsonPath("$.replayed").value(false))
+                .andExpect(jsonPath("$.document_status").value("failed"))
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("失败")));
+        mockAiServer.takeRequest(5, TimeUnit.SECONDS);
+
+        assertThat(documentMapper.selectById(doc).getStatus()).isEqualTo(DocumentEntity.STATUS_FAILED);
+        assertThat(auditCount(doc, "document.retry_ingest_dispatch_failed")).isEqualTo(1);
+        AgentPendingActionEntity saved = pendingActionMapper.selectOne(new LambdaQueryWrapper<AgentPendingActionEntity>()
+                .eq(AgentPendingActionEntity::getActionToken, actionToken));
+        assertThat(saved.getStatus()).isEqualTo(AgentPendingActionEntity.STATUS_FAILED);
+
+        // 幂等重放也返回 failed（绝不返回 executed）
+        mockMvc.perform(post("/api/v1/agent/actions/" + actionToken + "/confirm").header(HttpHeaders.AUTHORIZATION, token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("failed"))
+                .andExpect(jsonPath("$.replayed").value(true))
+                .andExpect(jsonPath("$.document_status").value("failed"));
+
+        // 因 action 已离开 pending 且文档已恢复 failed，可再次生成新的待确认提议
+        script.add(toolCall("w2", "retry_failed_document", "{\"document_id\":" + doc + "}"));
+        script.add(answer("已重新生成待确认操作。"));
+        String newToken = agentChat(token, conv, "再发起一次重试").get("pending_actions").get(0).get("action_token").asText();
+        assertThat(newToken).isNotEqualTo(actionToken);
+    }
+
+    @Test
+    void conversationDeletedDuringRunStillPersistsRunTelemetry() throws Exception {
+        String token = registerAndLogin("agent-judy@example.com");
+        long kb = createKb(token, "删会话库");
+        long conv = createConversation(token, kb);
+
+        onNextLlmCall = () -> {
+            try {
+                mockMvc.perform(delete("/api/v1/conversations/" + conv).header(HttpHeaders.AUTHORIZATION, token))
+                        .andExpect(status().isNoContent());
+            } catch (Exception ex) {
+                throw new RuntimeException(ex);
+            }
+        };
+        script.add(answer("这是回答"));
+        JsonNode resp = agentChat(token, conv, "运行中途删掉会话");
+
+        assertThat(resp.get("status").asText()).isEqualTo("succeeded");
+        assertThat(resp.get("message_id").isNull()).isTrue();
+        long runId = resp.get("run_id").asLong();
+        mockMvc.perform(get("/api/v1/agent/runs/" + runId).header(HttpHeaders.AUTHORIZATION, token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("succeeded"))
+                .andExpect(jsonPath("$.usage.total_tokens").value(220));
+    }
+
+    @Test
+    void historyToolEscapesLikeWildcardsAndMatchesCaseInsensitive() throws Exception {
+        String token = registerAndLogin("agent-karl@example.com");
+        long kb = createKb(token, "历史转义库");
+        long conv = createConversation(token, kb);
+
+        script.add(answer("了解"));
+        agentChat(token, conv, "折扣比例是 50% 封顶");
+        script.add(answer("好的"));
+        agentChat(token, conv, "报销上限 500 元");
+        script.add(answer("收到"));
+        agentChat(token, conv, "RAG_Agent 架构说明");
+
+        // 1) "50%" 中的 % 必须按字面匹配，不能匹配 "500"
+        script.add(toolCall("h1", "get_conversation_history", "{\"keyword\":\"50%\"}"));
+        script.add(answer("找到一条"));
+        agentChat(token, conv, "查 50%");
+        assertThat(lastToolMessage()).contains("50%").doesNotContain("500");
+
+        // 2) 小写 "rag_agent" 匹配大写 "RAG_Agent" 且 "_" 按字面匹配
+        script.add(toolCall("h2", "get_conversation_history", "{\"keyword\":\"rag_agent\"}"));
+        script.add(answer("找到架构说明"));
+        agentChat(token, conv, "查 rag_agent");
+        assertThat(lastToolMessage()).contains("RAG_Agent").doesNotContain("50%");
+    }
+
+    @Test
+    void listKnowledgeBasesSingleKbFiltersByStatusAndFlagsTruncation() throws Exception {
+        String token = registerAndLogin("agent-liam@example.com");
+        long kb = createKb(token, "大库");
+        long conv = createConversation(token, kb);
+        for (int i = 0; i < 52; i++) {
+            insertDoc(kb, "ready-" + i + ".txt", DocumentEntity.STATUS_READY);
+        }
+        insertDoc(kb, "only-failed.txt", DocumentEntity.STATUS_FAILED);
+
+        // 单库按 status=failed 下推过滤，仅返回 1 条且不误报全部 53 条
+        script.add(toolCall("l1", "list_my_knowledge_bases", "{\"knowledge_base_id\":" + kb + ",\"status\":\"failed\"}"));
+        script.add(answer("1 个失败文档"));
+        agentChat(token, conv, "查失败文档");
+        JsonNode failedData = objectMapper.readTree(lastToolMessage()).get("data");
+        assertThat(failedData.get("document_count").asInt()).isEqualTo(1);
+        assertThat(failedData.get("documents")).hasSize(1);
+        assertThat(failedData.has("truncated")).isFalse();
+
+        // 单库 status=ready 超过 50 条时返回 50 条并标注 truncated=true
+        script.add(toolCall("l2", "list_my_knowledge_bases", "{\"knowledge_base_id\":" + kb + ",\"status\":\"ready\"}"));
+        script.add(answer("超过50篇"));
+        agentChat(token, conv, "查就绪文档");
+        JsonNode readyData = objectMapper.readTree(lastToolMessage()).get("data");
+        assertThat(readyData.get("document_count").asInt()).isEqualTo(50);
+        assertThat(readyData.get("documents")).hasSize(50);
+        assertThat(readyData.get("truncated").asBoolean()).isTrue();
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void confirmCancelAndGetRunEnforceRateLimit() throws Exception {
+        String token = registerAndLogin("agent-mia@example.com");
+        long kb = createKb(token, "限流库");
+        long conv = createConversation(token, kb);
+        long doc = insertDoc(kb, "rl.txt", DocumentEntity.STATUS_FAILED);
+
+        script.add(toolCall("w1", "retry_failed_document", "{\"document_id\":" + doc + "}"));
+        script.add(answer("请确认"));
+        JsonNode resp = agentChat(token, conv, "重试");
+        String actionToken = resp.get("pending_actions").get(0).get("action_token").asText();
+        long runId = resp.get("run_id").asLong();
+
+        when(redisTemplate.execute(any(RedisScript.class), anyList(), any(), any(), any(), any())).thenReturn(0L);
+        mockMvc.perform(post("/api/v1/agent/actions/" + actionToken + "/confirm").header(HttpHeaders.AUTHORIZATION, token))
+                .andExpect(status().isTooManyRequests());
+        mockMvc.perform(post("/api/v1/agent/actions/" + actionToken + "/cancel").header(HttpHeaders.AUTHORIZATION, token))
+                .andExpect(status().isTooManyRequests());
+        mockMvc.perform(get("/api/v1/agent/runs/" + runId).header(HttpHeaders.AUTHORIZATION, token))
+                .andExpect(status().isTooManyRequests());
     }
 }
