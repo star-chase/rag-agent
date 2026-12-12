@@ -128,3 +128,46 @@ def test_alembic_agent_tables_migration_is_head() -> None:
     src = Path(rev.path).read_text(encoding="utf-8")
     for table in ("agent_runs", "agent_pending_actions", "audit_logs", "uq_agent_pending_actions_open"):
         assert table in src
+
+
+@pytest.mark.asyncio
+async def test_orm_declares_partial_unique_index_for_open_pending_actions(
+    client: AsyncClient,
+    db_session: AsyncSession,
+    auth_headers: dict[str, str],
+) -> None:
+    """create_all 建出的库也带部分唯一索引：同一用户/工具/资源只能有一条 pending，非 pending 不受限。"""
+    from datetime import datetime, timedelta, timezone
+
+    from sqlalchemy.exc import IntegrityError
+
+    from app.db.models import AgentPendingAction
+
+    idx = {i.name: i for i in AgentPendingAction.__table__.indexes}
+    assert "uq_agent_pending_actions_open" in idx
+    assert idx["uq_agent_pending_actions_open"].unique
+
+    kb_resp = await client.post("/api/v1/knowledge-bases", json={"name": "idx-kb"}, headers=auth_headers)
+    assert kb_resp.status_code == 201
+    user_id = kb_resp.json()["owner_id"]
+    expires = datetime.now(timezone.utc) + timedelta(minutes=10)
+
+    def _row(token: str, status: str) -> AgentPendingAction:
+        return AgentPendingAction(
+            action_token=token,
+            user_id=user_id,
+            tool_name="retry_failed_document",
+            resource_type="document",
+            resource_id=424242,
+            status=status,
+            expires_at=expires,
+        )
+
+    db_session.add(_row("a" * 32, "pending"))
+    db_session.add(_row("b" * 32, "executed"))
+    await db_session.commit()
+    db_session.add(_row("c" * 32, "pending"))
+    with pytest.raises(IntegrityError):
+        await db_session.commit()
+    await db_session.rollback()
+

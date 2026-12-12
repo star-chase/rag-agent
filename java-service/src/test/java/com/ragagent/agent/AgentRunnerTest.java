@@ -276,6 +276,7 @@ class AgentRunnerTest {
                 .then(call("c2", "explode", "{}", null))
                 .then(call("c3", "forbidden", "{}", null))
                 .then(answer("ok", null));
+        props.setMaxSteps(6);
 
         AgentRunResult r = runner(llm).run(initial(), ctx(), AgentListener.NOOP, () -> false);
 
@@ -400,5 +401,145 @@ class AgentRunnerTest {
         assertThat(r.status()).isEqualTo("succeeded");
         assertThat(llm.streamFlags).containsOnly(true);
         assertThat(events).containsExactly("step1", "call:echo", "result:true", "step2", "delta:final text");
+    }
+
+    // ---- review 修复回归 ----
+
+    @Test
+    void stopsAtMaxStepsWithFinalStepNoteAndNoExtraToolExecution() {
+        props.setMaxSteps(3);
+        props.setMaxToolCalls(100);
+        ScriptedLlm llm = new ScriptedLlm();
+        for (int i = 0; i < 10; i++) {
+            llm.then(call("c" + i, "echo", "{\"text\":\"loop\"}", new LlmUsage(1, 1, 2)));
+        }
+        AgentRunResult r = runner(llm).run(initial(), ctx(), AgentListener.NOOP, () -> false);
+        assertThat(r.fallback()).isTrue();
+        // 最后一步仍要求工具：不执行，echo 只在前两步各执行一次
+        assertThat(echoCalls.get()).isEqualTo(2);
+        List<LlmMessage> last = llm.received.get(2);
+        assertThat(last.get(last.size() - 1).content()).isEqualTo(AgentRunner.FINAL_STEP_NOTE);
+        assertThat(last.get(last.size() - 2).role()).isEqualTo("tool");
+    }
+
+    @Test
+    void finalStepForcedAnswerKeepsLastToolResults() {
+        props.setMaxSteps(2);
+        ScriptedLlm llm = new ScriptedLlm()
+                .then(call("c1", "echo", "{\"text\":\"hello\"}", null))
+                .then(answer("根据工具结果：hello", null));
+        AgentRunResult r = runner(llm).run(initial(), ctx(), AgentListener.NOOP, () -> false);
+        assertThat(r.status()).isEqualTo("max_steps");
+        assertThat(r.errorCode()).isEqualTo("max_steps_reached");
+        assertThat(r.answer()).isEqualTo("根据工具结果：hello");
+        assertThat(r.fallback()).isFalse();
+        List<LlmMessage> second = llm.received.get(1);
+        assertThat(second).anySatisfy(m -> assertThat(m.content()).contains("\"echo\":\"hello\""));
+    }
+
+    @Test
+    void directAnswerWithoutTools() {
+        ScriptedLlm llm = new ScriptedLlm().then(answer("你好", new LlmUsage(3, 2, 5)));
+        AgentRunResult r = runner(llm).run(initial(), ctx(), AgentListener.NOOP, () -> false);
+        assertThat(r.status()).isEqualTo("succeeded");
+        assertThat(r.steps()).isEqualTo(1);
+        assertThat(r.llmCalls()).isEqualTo(1);
+        assertThat(r.toolCalls()).isEmpty();
+        assertThat(r.fallback()).isFalse();
+        // 只有一步时不追加最后一步提示
+        assertThat(llm.received.get(0)).hasSize(2);
+    }
+
+    @Test
+    void llmCallsCountOnlySuccessfulResponses() {
+        ScriptedLlm llm = new ScriptedLlm()
+                .then(call("c1", "echo", "{\"text\":\"x\"}", null))
+                .thenThrow(new LlmException(LlmException.TIMEOUT, "t"));
+        AgentRunResult r = runner(llm).run(initial(), ctx(), AgentListener.NOOP, () -> false);
+        assertThat(r.status()).isEqualTo("timeout");
+        assertThat(r.steps()).isEqualTo(2);
+        assertThat(r.llmCalls()).isEqualTo(1);
+        assertThat(r.llmFailures()).isEqualTo(1);
+        assertThat(r.fallback()).isTrue();
+    }
+
+    @Test
+    void cancellationIsCheckedBeforeEachToolInSameStep() {
+        LlmResponse parallel = new LlmResponse(null, List.of(
+                new LlmToolCall("a", "echo", "{\"text\":\"1\"}"),
+                new LlmToolCall("b", "echo", "{\"text\":\"2\"}"),
+                new LlmToolCall("c", "echo", "{\"text\":\"3\"}")), "tool_calls", null);
+        ScriptedLlm llm = new ScriptedLlm().then(parallel).then(answer("never", null));
+        AgentRunResult r = runner(llm).run(initial(), ctx(), AgentListener.NOOP, () -> echoCalls.get() >= 1);
+        assertThat(r.status()).isEqualTo("cancelled");
+        assertThat(echoCalls.get()).isEqualTo(1);
+        assertThat(r.toolCalls()).hasSize(1);
+        assertThat(llm.received).hasSize(1);
+    }
+
+    @Test
+    void runDeadlineBoundsEachToolInSameStep() {
+        props.setRunTimeoutSeconds(1);
+        props.setToolTimeoutSeconds(10);
+        LlmResponse parallel = new LlmResponse(null, List.of(
+                new LlmToolCall("a", "slow", "{}"),
+                new LlmToolCall("b", "echo", "{\"text\":\"x\"}")), "tool_calls", null);
+        ScriptedLlm llm = new ScriptedLlm().then(parallel).then(answer("never", null));
+        long t0 = System.nanoTime();
+        AgentRunResult r = runner(llm).run(initial(), ctx(), AgentListener.NOOP, () -> false);
+        Duration elapsed = Duration.ofNanos(System.nanoTime() - t0);
+        // slow 的等待 = min(单工具 10s, 剩余总时长 ~1s)；之后的 echo 不再执行
+        assertThat(elapsed).isLessThan(Duration.ofSeconds(3));
+        assertThat(r.toolCalls()).extracting(AgentRunResult.ToolCallRecord::errorCode)
+                .containsExactly("tool_timeout", "run_timeout");
+        assertThat(echoCalls.get()).isZero();
+        assertThat(r.status()).isEqualTo("timeout");
+        assertThat(llm.received).hasSize(1);
+    }
+
+    @Test
+    void writeToolRunsSynchronouslySoResultMatchesSideEffect() {
+        props.setToolTimeoutSeconds(1);
+        AtomicInteger proposals = new AtomicInteger();
+        AgentTool slowWrite = new AgentTool() {
+            @Override
+            public String name() {
+                return "slow_write";
+            }
+
+            @Override
+            public String description() {
+                return "propose slowly";
+            }
+
+            @Override
+            public ObjectNode parameters() {
+                return ToolArgs.schema();
+            }
+
+            @Override
+            public boolean isWrite() {
+                return true;
+            }
+
+            @Override
+            public Object execute(ToolContext ctx, JsonNode args) {
+                try {
+                    Thread.sleep(1_500);
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                }
+                proposals.incrementAndGet();
+                return Map.of("pending", true);
+            }
+        };
+        ScriptedLlm llm = new ScriptedLlm().then(call("w1", "slow_write", "{}", null)).then(answer("请确认", null));
+        AgentRunner r = new AgentRunner(llm, new ToolRegistry(List.of(slowWrite)), props);
+        AgentRunResult res = r.run(initial(), ctx(), AgentListener.NOOP, () -> false);
+        // 写工具不会出现"模型收到 tool_timeout、后台却已生成提议"的不一致：结果与副作用一致
+        assertThat(res.toolCalls().get(0).ok()).isTrue();
+        assertThat(proposals.get()).isEqualTo(1);
+        String toolMsg = llm.received.get(1).get(llm.received.get(1).size() - 1).content();
+        assertThat(toolMsg).contains("\"ok\":true").contains("\"pending\":true");
     }
 }

@@ -137,4 +137,64 @@ class OpenAiCompatibleLlmClientTest {
                 .isInstanceOf(LlmException.class)
                 .extracting(e -> ((LlmException) e).getCode()).isEqualTo(LlmException.TIMEOUT);
     }
+
+    @Test
+    void streamingStallAfterFirstFrameTimesOutWithinBudget() throws Exception {
+        // 本地假服务器：立即发完响应头 + 首帧并 flush，然后卡住 5s 不再发数据也不关连接
+        String first = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"}}]}\n\n";
+        java.util.concurrent.CountDownLatch headersSent = new java.util.concurrent.CountDownLatch(1);
+        try (java.net.ServerSocket ss = new java.net.ServerSocket(0, 1, java.net.InetAddress.getLoopbackAddress())) {
+            Thread fake = Thread.ofVirtual().start(() -> {
+                try (java.net.Socket s = ss.accept()) {
+                    java.io.InputStream in = s.getInputStream();
+                    byte[] buf = new byte[65536];
+                    in.read(buf);  // 读掉请求（足够小，一次读完即可）
+                    java.io.OutputStream out = s.getOutputStream();
+                    out.write(("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n" + first)
+                            .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                    out.flush();
+                    headersSent.countDown();
+                    Thread.sleep(5_000);
+                } catch (Exception ignored) {
+                    // 客户端超时关闭连接后这里会异常，忽略
+                }
+            });
+            AgentProperties props = new AgentProperties();
+            props.setBaseUrl("http://127.0.0.1:" + ss.getLocalPort() + "/v1");
+            props.setApiKey("sk-unit-test-key");
+            props.setModel("deepseek-chat");
+            OpenAiCompatibleLlmClient stallClient = new OpenAiCompatibleLlmClient(props);
+            List<String> deltas = new java.util.concurrent.CopyOnWriteArrayList<>();
+            long t0 = System.nanoTime();
+
+            assertThatThrownBy(() -> stallClient.chat(List.of(LlmMessage.user("q")), tools(), Duration.ofMillis(800), deltas::add))
+                    .isInstanceOf(LlmException.class)
+                    .satisfies(ex -> assertThat(((LlmException) ex).getCode()).isEqualTo(LlmException.TIMEOUT));
+
+            Duration elapsed = Duration.ofNanos(System.nanoTime() - t0);
+            assertThat(headersSent.getCount()).isZero();
+            assertThat(deltas).containsExactly("hi");          // 证明确实是"收到头和首帧之后"卡住
+            assertThat(elapsed).isGreaterThanOrEqualTo(Duration.ofMillis(700)).isLessThan(Duration.ofSeconds(2));
+            fake.interrupt();
+        }
+    }
+
+    @Test
+    void streamingToolCallsWithoutIndexAreGroupedById() {
+        String sse = """
+                data: {"choices":[{"index":0,"delta":{"tool_calls":[{"id":"call_a","type":"function","function":{"name":"search_knowledge_base","arguments":"{\\"query\\":"}}]}}]}
+
+                data: {"choices":[{"index":0,"delta":{"tool_calls":[{"function":{"arguments":"\\"年假\\"}"}}]}}]}
+
+                data: {"choices":[{"index":0,"delta":{"tool_calls":[{"id":"call_b","type":"function","function":{"name":"list_my_knowledge_bases","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}
+
+                data: [DONE]
+
+                """;
+        server.enqueue(new MockResponse().setHeader("Content-Type", "text/event-stream").setBody(sse));
+        LlmResponse r = client.chat(List.of(LlmMessage.user("q")), tools(), Duration.ofSeconds(5), s -> { });
+        assertThat(r.toolCalls()).containsExactly(
+                new LlmToolCall("call_a", "search_knowledge_base", "{\"query\":\"年假\"}"),
+                new LlmToolCall("call_b", "list_my_knowledge_bases", "{}"));
+    }
 }
