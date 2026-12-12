@@ -70,6 +70,21 @@ rag:
   rate-limit-per-minute: ${RATE_LIMIT_PER_MINUTE:30}
   cache-ttl-seconds: ${QA_CACHE_TTL_SECONDS:3600}
   static-dir: ${RAG_STATIC_DIR:../app/static}
+  agent:
+    enabled: ${AGENT_ENABLED:true}
+    base-url: ${AGENT_LLM_BASE_URL:https://api.deepseek.com/v1}
+    # 只从环境变量读取，不要把密钥写进任何文件
+    api-key: ${AGENT_LLM_API_KEY:${DEEPSEEK_API_KEY:}}
+    model: ${AGENT_LLM_MODEL:deepseek-flash}
+    temperature: 0.2
+    max-steps: ${AGENT_MAX_STEPS:6}
+    max-tool-calls: ${AGENT_MAX_TOOL_CALLS:8}
+    run-timeout-seconds: ${AGENT_RUN_TIMEOUT_SECONDS:90}
+    llm-timeout-seconds: ${AGENT_LLM_TIMEOUT_SECONDS:45}
+    tool-timeout-seconds: ${AGENT_TOOL_TIMEOUT_SECONDS:30}
+    max-tool-result-chars: 6000
+    history-messages: 6
+    pending-action-ttl-minutes: 10
 
 logging:
   pattern:

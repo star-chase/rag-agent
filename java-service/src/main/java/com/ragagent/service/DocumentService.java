@@ -135,7 +135,11 @@ public class DocumentService {
         return DocumentOut.from(dispatchIngestAndResolve(reset, ownerId));
     }
 
-    private DocumentEntity dispatchIngestAndResolve(DocumentEntity doc, Long ownerId) {
+    /**
+     * 触发 Python 摄入并回读最新状态；调用方必须已提交把文档置为 pending 的事务（Python 需要立即可见）。
+     * 失败时补偿为 failed。也被 Agent 确认重试的流程复用。
+     */
+    public DocumentEntity dispatchIngestAndResolve(DocumentEntity doc, Long ownerId) {
         try {
             IngestResponse ingestResp = pythonAiClient.triggerIngest(doc.getId(), ownerId, null);
             if (ingestResp != null && "sync".equalsIgnoreCase(ingestResp.mode())) {

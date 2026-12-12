@@ -19,6 +19,16 @@ public interface DocumentMapper extends BaseMapper<DocumentEntity> {
             """)
     DocumentEntity findOwnedById(@Param("docId") Long docId, @Param("ownerId") Long ownerId);
 
+    /** 行锁读取文档：Agent 确认重试摄入时与状态变更、审计写入处于同一事务，避免并发重复重试。 */
+    @Select("""
+            SELECT id, knowledge_base_id, filename, storage_key, file_type,
+                   file_size, status, error_message, chunk_count, created_at, updated_at
+            FROM documents
+            WHERE id = #{docId}
+            FOR UPDATE
+            """)
+    DocumentEntity selectByIdForUpdate(@Param("docId") Long docId);
+
     @Select("SELECT storage_key FROM documents WHERE knowledge_base_id = #{kbId}")
     List<String> findStorageKeysByKbId(@Param("kbId") Long kbId);
 }
