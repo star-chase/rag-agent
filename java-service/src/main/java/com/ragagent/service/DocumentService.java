@@ -14,10 +14,11 @@ import com.ragagent.mapper.ChunkMapper;
 import com.ragagent.mapper.DocumentMapper;
 import com.ragagent.storage.StorageService;
 import java.io.IOException;
-import java.util.List;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.function.Consumer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -144,6 +145,18 @@ public class DocumentService {
     }
 
     public IngestDispatchResult dispatchIngestWithOutcome(DocumentEntity doc, Long ownerId) {
+        return dispatchIngestWithOutcome(doc, ownerId, null);
+    }
+
+    /**
+     * 触发 Python 摄入并回读最新状态；派发失败时在同一补偿事务中把文档置回 failed 并执行可选回调
+     * （供 AgentActionService 将文档补偿、action=failed 与审计日志原子落库在同一事务）。
+     */
+    public IngestDispatchResult dispatchIngestWithOutcome(
+            DocumentEntity doc,
+            Long ownerId,
+            Consumer<DocumentEntity> onDispatchFailureInTx
+    ) {
         try {
             IngestResponse ingestResp = pythonAiClient.triggerIngest(doc.getId(), ownerId, null);
             if (ingestResp != null && "sync".equalsIgnoreCase(ingestResp.mode())) {
@@ -155,13 +168,21 @@ public class DocumentService {
             return new IngestDispatchResult(doc, true);
         } catch (RuntimeException ex) {
             log.error("Failed to dispatch ingest for doc_id={}: {}", doc.getId(), ex.getMessage());
+            String rawErr = ex.getMessage() != null ? ex.getMessage() : "触发 AI 摄入失败";
+            String boundedErr = rawErr.length() > 1000 ? rawErr.substring(0, 1000) : rawErr;
             DocumentEntity failedDoc = transactionTemplate.execute(status -> {
                 DocumentEntity failed = documentMapper.selectById(doc.getId());
                 if (failed != null && DocumentEntity.STATUS_PENDING.equals(failed.getStatus())) {
                     failed.setStatus(DocumentEntity.STATUS_FAILED);
-                    String err = ex.getMessage() != null ? ex.getMessage() : "触发 AI 摄入失败";
-                    failed.setErrorMessage(err.length() > 1000 ? err.substring(0, 1000) : err);
+                    failed.setErrorMessage(boundedErr);
                     documentMapper.updateById(failed);
+                }
+                if (onDispatchFailureInTx != null) {
+                    DocumentEntity target = failed != null ? failed : doc;
+                    if (target.getErrorMessage() == null) {
+                        target.setErrorMessage(boundedErr);
+                    }
+                    onDispatchFailureInTx.accept(target);
                 }
                 return failed;
             });
@@ -169,7 +190,7 @@ public class DocumentService {
                 return new IngestDispatchResult(failedDoc, false);
             }
             doc.setStatus(DocumentEntity.STATUS_FAILED);
-            doc.setErrorMessage(ex.getMessage() != null ? ex.getMessage() : "触发 AI 摄入失败");
+            doc.setErrorMessage(boundedErr);
             return new IngestDispatchResult(doc, false);
         }
     }
@@ -207,6 +228,17 @@ public class DocumentService {
             grouped.computeIfAbsent(row.getKnowledgeBaseId(), k -> new ArrayList<>()).add(DocumentOut.from(row));
         }
         return grouped;
+    }
+
+    /** 统计单个已校验归属知识库中的文档数（status 为空时统计全库真实总数）。 */
+    public long countDocuments(Long kbId, String status) {
+        LambdaQueryWrapper<DocumentEntity> query = new LambdaQueryWrapper<DocumentEntity>()
+                .eq(DocumentEntity::getKnowledgeBaseId, kbId);
+        if (status != null && !status.isBlank()) {
+            query.eq(DocumentEntity::getStatus, status);
+        }
+        Long count = documentMapper.selectCount(query);
+        return count == null ? 0L : count;
     }
 
     public DocumentEntity requireOwnedDocument(Long docId, Long ownerId) {

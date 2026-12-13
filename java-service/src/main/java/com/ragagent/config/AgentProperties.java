@@ -1,6 +1,8 @@
 package com.ragagent.config;
 
+import jakarta.validation.constraints.Min;
 import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.validation.annotation.Validated;
 
 /**
  * Java 原生 Agent 层配置（rag.agent.*）。
@@ -8,6 +10,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  * <p>LLM 走 OpenAI 兼容的 Chat Completions + function calling 协议（默认 DeepSeek）。
  * api-key 只从环境变量注入（AGENT_LLM_API_KEY，回落到 DEEPSEEK_API_KEY），不写入任何配置文件或日志。
  */
+@Validated
 @ConfigurationProperties(prefix = "rag.agent")
 public class AgentProperties {
 
@@ -17,24 +20,33 @@ public class AgentProperties {
     private String apiKey = "";
     private String model = "deepseek-flash";
     private double temperature = 0.2;
-    /** 一次运行最多调用 LLM 的次数（= 决策步数）。 */
+    /** 一次运行最多调用 LLM 的次数（= 决策步数），至少 2（1 步调用工具 + 1 步汇总回答）。 */
+    @Min(value = 2, message = "rag.agent.max-steps 至少为 2")
     private int maxSteps = 6;
     /** 一次运行最多执行的工具调用次数（并行工具调用也逐个计数）。 */
+    @Min(1)
     private int maxToolCalls = 8;
     /** 一次运行的总超时（秒），包含所有 LLM 调用与工具执行。 */
+    @Min(1)
     private int runTimeoutSeconds = 90;
     /** 单次 LLM 调用超时（秒），实际取 min(本值, 剩余运行时间)。 */
+    @Min(1)
     private int llmTimeoutSeconds = 45;
     /** 单次工具执行超时（秒）。 */
+    @Min(1)
     private int toolTimeoutSeconds = 30;
     /** 回填给 LLM 的单条工具结果最大字符数。 */
+    @Min(200)
     private int maxToolResultChars = 6000;
     /** 带入 prompt 的最近会话消息条数。 */
+    @Min(0)
     private int historyMessages = 6;
     /** Agent 提议的写操作等待用户确认的有效期（分钟）。 */
+    @Min(1)
     private int pendingActionTtlMinutes = 10;
     /** 每用户每日 token 上限（按 agent_runs.total_tokens 累计），<=0 表示不限制。 */
     private long dailyTokenLimit = 0;
+    @Min(1)
     private int connectTimeoutSeconds = 10;
 
     public boolean isConfigured() {

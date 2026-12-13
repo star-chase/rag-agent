@@ -210,7 +210,7 @@ public class AgentService {
     }
 
     public AgentRunOut getRun(Long userId, Long runId) {
-        rateLimitService.checkRateLimit(userId);
+        rateLimitService.checkReadRateLimit(userId);
         AgentRunEntity run = agentRunMapper.selectOne(new LambdaQueryWrapper<AgentRunEntity>()
                 .eq(AgentRunEntity::getId, runId)
                 .eq(AgentRunEntity::getUserId, userId));

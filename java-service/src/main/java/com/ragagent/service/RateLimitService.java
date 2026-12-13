@@ -34,12 +34,28 @@ public class RateLimitService {
     }
 
     public void checkRateLimit(Long userId) {
-        checkRateLimit(userId, defaultLimit);
+        checkRateLimit(userId, null, defaultLimit);
     }
 
     public void checkRateLimit(Long userId, int limit) {
+        checkRateLimit(userId, null, limit);
+    }
+
+    /** 写操作确认/取消使用独立限流桶，避免与 LLM 对话互相挤占额度。 */
+    public void checkActionRateLimit(Long userId) {
+        checkRateLimit(userId, "action", defaultLimit);
+    }
+
+    /** 只读查询（如轮询 Agent 运行状态）使用独立高额度限流桶，避免前端轮询耗尽对话额度。 */
+    public void checkReadRateLimit(Long userId) {
+        checkRateLimit(userId, "read", Math.max(defaultLimit * 4, 120));
+    }
+
+    public void checkRateLimit(Long userId, String scope, int limit) {
         double nowSeconds = System.currentTimeMillis() / 1000.0;
-        String key = "ratelimit:" + userId;
+        String key = (scope == null || scope.isBlank())
+                ? "ratelimit:" + userId
+                : "ratelimit:" + scope + ":" + userId;
         String member = nowSeconds + ":" + UUID.randomUUID().toString().replace("-", "");
 
         Long allowed;

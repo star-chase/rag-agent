@@ -65,13 +65,19 @@ public class ListKnowledgeBasesTool implements AgentTool {
         Map<String, Object> out = new LinkedHashMap<>();
         if (kbId != null) {
             KnowledgeBaseEntity kb = knowledgeBaseService.requireOwned(kbId, ctx.userId());
+            long totalCount = documentService.countDocuments(kb.getId(), null);
             List<DocumentOut> docs = documentService
                     .listDocumentsByKbIds(List.of(kb.getId()), ctx.userId(), status, MAX_DOCS_SINGLE_KB + 1)
                     .getOrDefault(kb.getId(), List.of());
             boolean truncated = docs.size() > MAX_DOCS_SINGLE_KB;
             List<Map<String, Object>> view = docsView(docs, MAX_DOCS_SINGLE_KB);
             out.put("knowledge_base", Map.of("id", kb.getId(), "name", kb.getName()));
-            out.put("document_count", view.size());
+            // document_count 始终表示该知识库真实文档总数（与全库列表语义一致）；过滤/截断数另用 matched_count / returned_count 表示
+            out.put("document_count", totalCount);
+            if (status != null) {
+                out.put("matched_count", documentService.countDocuments(kb.getId(), status));
+            }
+            out.put("returned_count", view.size());
             out.put("documents", view);
             if (truncated) {
                 out.put("truncated", true);
@@ -87,13 +93,15 @@ public class ListKnowledgeBasesTool implements AgentTool {
         for (KnowledgeBaseWithStats kb : shown) {
             List<DocumentOut> kbDocs = docsByKb.getOrDefault(kb.getId(), List.of());
             boolean docsTruncated = kbDocs.size() > MAX_DOCS_PER_KB;
+            List<Map<String, Object>> view = docsView(kbDocs, MAX_DOCS_PER_KB);
             Map<String, Object> v = new LinkedHashMap<>();
             v.put("id", kb.getId());
             v.put("name", kb.getName());
             v.put("is_current_conversation_kb", kb.getId().equals(ctx.knowledgeBaseId()));
             v.put("document_count", kb.getDocumentCount());
             v.put("ready_count", kb.getReadyCount());
-            v.put("documents", docsView(kbDocs, MAX_DOCS_PER_KB));
+            v.put("returned_count", view.size());
+            v.put("documents", view);
             if (docsTruncated) {
                 v.put("documents_truncated", true);
             }

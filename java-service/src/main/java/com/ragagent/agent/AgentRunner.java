@@ -86,13 +86,14 @@ public class AgentRunner {
         long deadline = start + TimeUnit.SECONDS.toNanos(properties.getRunTimeoutSeconds());
         List<LlmMessage> messages = new ArrayList<>(initialMessages);
         List<LlmToolSpec> specs = toolRegistry.specs();
+        int maxSteps = Math.max(2, properties.getMaxSteps());
         RunState st = new RunState(start);
 
         while (true) {
             if (isCancelled.getAsBoolean()) {
                 return st.result("cancelled", null, true, "client_disconnected");
             }
-            if (st.steps >= properties.getMaxSteps()) {
+            if (st.steps >= maxSteps) {
                 // 只有 maxSteps 极小（模型在最后一步仍坚持调工具）时才会走到这里
                 return st.result("max_steps", MAX_STEPS_ANSWER, true, "max_steps_exceeded");
             }
@@ -102,7 +103,7 @@ public class AgentRunner {
             }
             st.steps++;
             l.onStep(st.steps);
-            boolean finalStep = st.steps >= properties.getMaxSteps();
+            boolean finalStep = st.steps >= maxSteps;
             List<LlmMessage> callMessages = messages;
             if (finalStep && st.steps > 1) {
                 // 最后一步：用 user 角色提示基于已有工具结果直接作答（兼容禁止在首条之后出现 system 角色的 OpenAI 兼容服务端）

@@ -123,7 +123,7 @@ public class AgentActionService {
 
     /** 用户确认执行。幂等：已执行/已失败/已拒绝的 action 再次确认直接重放结果。 */
     public ActionResultOut confirm(Long userId, String actionToken) {
-        rateLimitService.checkRateLimit(userId);
+        rateLimitService.checkActionRateLimit(userId);
         requireTokenFormat(actionToken);
         ConfirmOutcome outcome = transactionTemplate.execute(status -> doConfirm(userId, actionToken));
         if (outcome == null) {
@@ -140,22 +140,25 @@ public class AgentActionService {
         }
         String docStatus = outcome.document() == null ? null : outcome.document().getStatus();
         if (outcome.dispatch()) {
-            // 事务已提交，Python 能看到 pending；派发失败会被 DocumentService 补偿为 failed，此处同步回写 action 状态与审计
-            IngestDispatchResult dispatch = documentService.dispatchIngestWithOutcome(outcome.document(), userId);
+            String failMsg = "提交摄入失败，文档已恢复为 failed，请重新发起重试";
+            // 事务已提交，Python 能看到 pending；派发失败时在同一补偿事务内同步回写 doc=failed、action=failed 与审计
+            IngestDispatchResult dispatch = documentService.dispatchIngestWithOutcome(
+                    outcome.document(),
+                    userId,
+                    failedDoc -> {
+                        AgentPendingActionEntity failed = new AgentPendingActionEntity();
+                        failed.setId(action.getId());
+                        failed.setStatus(AgentPendingActionEntity.STATUS_FAILED);
+                        failed.setResultMessage(failMsg);
+                        pendingActionMapper.updateById(failed);
+                        audit(userId, "system", "document.retry_ingest_dispatch_failed",
+                                action.getResourceId(), action.getAgentRunId(), action.getId(),
+                                failedDoc.getErrorMessage());
+                    }
+            );
             DocumentEntity after = dispatch.document();
             docStatus = after.getStatus();
             if (!dispatch.dispatched()) {
-                String failMsg = "提交摄入失败，文档已恢复为 failed，请重新发起重试";
-                transactionTemplate.executeWithoutResult(status -> {
-                    AgentPendingActionEntity failed = new AgentPendingActionEntity();
-                    failed.setId(action.getId());
-                    failed.setStatus(AgentPendingActionEntity.STATUS_FAILED);
-                    failed.setResultMessage(failMsg);
-                    pendingActionMapper.updateById(failed);
-                    audit(userId, "system", "document.retry_ingest_dispatch_failed",
-                            action.getResourceId(), action.getAgentRunId(), action.getId(),
-                            after.getErrorMessage());
-                });
                 return new ActionResultOut(actionToken, AgentPendingActionEntity.STATUS_FAILED, false, failMsg,
                         action.getResourceId(), docStatus);
             }
@@ -226,7 +229,7 @@ public class AgentActionService {
     }
 
     public ActionResultOut cancel(Long userId, String actionToken) {
-        rateLimitService.checkRateLimit(userId);
+        rateLimitService.checkActionRateLimit(userId);
         requireTokenFormat(actionToken);
         ConfirmOutcome outcome = transactionTemplate.execute(status -> {
             AgentPendingActionEntity action = pendingActionMapper.selectOwnedForUpdate(actionToken, userId);

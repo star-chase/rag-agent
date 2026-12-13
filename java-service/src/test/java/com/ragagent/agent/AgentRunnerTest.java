@@ -626,4 +626,23 @@ class AgentRunnerTest {
         assertThat(r.toolCalls()).extracting(AgentRunResult.ToolCallRecord::errorCode)
                 .containsExactly("tool_timeout", "run_timeout");
     }
+
+    @Test
+    void maxStepsBelowTwoIsRejectedByValidationAndClampedAtRuntime() {
+        try (var factory = jakarta.validation.Validation.buildDefaultValidatorFactory()) {
+            AgentProperties invalid = new AgentProperties();
+            invalid.setMaxSteps(1);
+            var violations = factory.getValidator().validate(invalid);
+            assertThat(violations).anySatisfy(v -> assertThat(v.getPropertyPath().toString()).isEqualTo("maxSteps"));
+        }
+        // 即使绕过 Spring 校验直接传 maxSteps=1，AgentRunner 也保底 2 步，避免第 1 步一个工具都调不了
+        props.setMaxSteps(1);
+        ScriptedLlm llm = new ScriptedLlm()
+                .then(call("c1", "echo", "{\"text\":\"ok\"}", null))
+                .then(answer("汇总答案", null));
+        AgentRunResult r = runner(llm).run(initial(), ctx(), AgentListener.NOOP, () -> false);
+        assertThat(echoCalls.get()).isEqualTo(1);
+        assertThat(r.answer()).isEqualTo("汇总答案");
+        assertThat(r.fallback()).isFalse();
+    }
 }

@@ -668,21 +668,25 @@ class AgentApiIntegrationTest {
         }
         insertDoc(kb, "only-failed.txt", DocumentEntity.STATUS_FAILED);
 
-        // 单库按 status=failed 下推过滤，仅返回 1 条且不误报全部 53 条
+        // 单库按 status=failed 下推过滤：document_count 为库真实总数 53，matched_count/returned_count 为 1
         script.add(toolCall("l1", "list_my_knowledge_bases", "{\"knowledge_base_id\":" + kb + ",\"status\":\"failed\"}"));
         script.add(answer("1 个失败文档"));
         agentChat(token, conv, "查失败文档");
         JsonNode failedData = objectMapper.readTree(lastToolMessage()).get("data");
-        assertThat(failedData.get("document_count").asInt()).isEqualTo(1);
+        assertThat(failedData.get("document_count").asInt()).isEqualTo(53);
+        assertThat(failedData.get("matched_count").asInt()).isEqualTo(1);
+        assertThat(failedData.get("returned_count").asInt()).isEqualTo(1);
         assertThat(failedData.get("documents")).hasSize(1);
         assertThat(failedData.has("truncated")).isFalse();
 
-        // 单库 status=ready 超过 50 条时返回 50 条并标注 truncated=true
+        // 单库 status=ready 超过 50 条时：document_count=53、matched_count=52、returned_count=50、truncated=true
         script.add(toolCall("l2", "list_my_knowledge_bases", "{\"knowledge_base_id\":" + kb + ",\"status\":\"ready\"}"));
         script.add(answer("超过50篇"));
         agentChat(token, conv, "查就绪文档");
         JsonNode readyData = objectMapper.readTree(lastToolMessage()).get("data");
-        assertThat(readyData.get("document_count").asInt()).isEqualTo(50);
+        assertThat(readyData.get("document_count").asInt()).isEqualTo(53);
+        assertThat(readyData.get("matched_count").asInt()).isEqualTo(52);
+        assertThat(readyData.get("returned_count").asInt()).isEqualTo(50);
         assertThat(readyData.get("documents")).hasSize(50);
         assertThat(readyData.get("truncated").asBoolean()).isTrue();
     }

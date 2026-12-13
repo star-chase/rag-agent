@@ -121,19 +121,29 @@ def test_alembic_agent_tables_migration_is_head() -> None:
 
     root = Path(__file__).resolve().parents[1]
     script = ScriptDirectory.from_config(Config(str(root / "alembic.ini")))
-    assert script.get_heads() == ["c5e1d7a3b9f2"]
+    assert script.get_heads() == ["d8f2a9c4e1b7"]
+
+    idx_rev = script.get_revision("d8f2a9c4e1b7")
+    assert idx_rev is not None
+    assert idx_rev.down_revision == "c5e1d7a3b9f2"
+    idx_src = Path(idx_rev.path).read_text(encoding="utf-8")
+    assert "ix_agent_runs_user_created" in idx_src
+    assert "IF NOT EXISTS" in idx_src
+    assert "IF EXISTS" in idx_src
+
     rev = script.get_revision("c5e1d7a3b9f2")
     assert rev is not None
     assert rev.down_revision == "a8c4e2f91b30"
     src = Path(rev.path).read_text(encoding="utf-8")
     for table in (
         "agent_runs",
-        "ix_agent_runs_user_created",
         "agent_pending_actions",
         "audit_logs",
         "uq_agent_pending_actions_open",
     ):
         assert table in src
+    # 原迁移保持不动，复合索引由独立迁移 d8f2a9c4e1b7 管理
+    assert "ix_agent_runs_user_created" not in src
 
     from app.db.models import AgentRun
 

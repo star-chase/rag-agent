@@ -53,4 +53,24 @@ class RateLimitServiceTest {
                 .thenThrow(new RedisConnectionFailureException("redis down"));
         assertThatCode(() -> rateLimitService.checkRateLimit(1L)).doesNotThrowAnyException();
     }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void usesIsolatedBucketsAndLimitsForChatActionAndRead() {
+        when(redisTemplate.execute(any(RedisScript.class), anyList(), any(), any(), any(), any())).thenReturn(1L);
+
+        rateLimitService.checkRateLimit(7L);
+        rateLimitService.checkActionRateLimit(7L);
+        rateLimitService.checkReadRateLimit(7L);
+
+        org.mockito.Mockito.verify(redisTemplate).execute(
+                any(RedisScript.class), org.mockito.ArgumentMatchers.eq(java.util.List.of("ratelimit:7")),
+                any(), org.mockito.ArgumentMatchers.eq("60"), org.mockito.ArgumentMatchers.eq("5"), any());
+        org.mockito.Mockito.verify(redisTemplate).execute(
+                any(RedisScript.class), org.mockito.ArgumentMatchers.eq(java.util.List.of("ratelimit:action:7")),
+                any(), org.mockito.ArgumentMatchers.eq("60"), org.mockito.ArgumentMatchers.eq("5"), any());
+        org.mockito.Mockito.verify(redisTemplate).execute(
+                any(RedisScript.class), org.mockito.ArgumentMatchers.eq(java.util.List.of("ratelimit:read:7")),
+                any(), org.mockito.ArgumentMatchers.eq("60"), org.mockito.ArgumentMatchers.eq("120"), any());
+    }
 }
