@@ -10,6 +10,8 @@ import com.ragagent.dto.InternalAiDtos.IngestResponse;
 import com.ragagent.dto.InternalAiDtos.InternalHealthResponse;
 import com.ragagent.dto.InternalAiDtos.RagAskRequest;
 import com.ragagent.dto.InternalAiDtos.RagAskResponse;
+import com.ragagent.dto.InternalAiDtos.RagSearchRequest;
+import com.ragagent.dto.InternalAiDtos.RagSearchResponse;
 import com.ragagent.security.RequestIdFilter;
 import java.util.List;
 import org.slf4j.Logger;
@@ -113,6 +115,34 @@ public class PythonAiClient {
         } catch (RestClientException ex) {
             log.error("Python RAG ask failed for kb_id={}: {}", request.kbId(), ex.getMessage());
             throw ApiException.badGateway("AI 模型计算服务暂时不可用");
+        }
+    }
+
+    /** 纯检索：Python 负责混合检索 + 精排，不调用 LLM；越权由 Python 侧再次按 user_id 校验（404）。 */
+    public RagSearchResponse search(RagSearchRequest request) {
+        try {
+            RagSearchResponse resp = restClient.post()
+                    .uri("/internal/v1/rag/search")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .headers(this::applyInternalHeaders)
+                    .body(request)
+                    .retrieve()
+                    .body(RagSearchResponse.class);
+            if (resp == null) {
+                throw ApiException.badGateway("AI 检索服务返回空响应");
+            }
+            return resp;
+        } catch (ApiException ex) {
+            throw ex;
+        } catch (RestClientResponseException ex) {
+            if (ex.getStatusCode().value() == 404) {
+                throw ApiException.notFound("知识库不存在");
+            }
+            log.error("Python RAG search failed for kb_id={}: HTTP {}", request.kbId(), ex.getStatusCode().value());
+            throw ApiException.badGateway("AI 检索服务暂时不可用");
+        } catch (RestClientException ex) {
+            log.error("Python RAG search failed for kb_id={}: {}", request.kbId(), ex.getMessage());
+            throw ApiException.badGateway("AI 检索服务暂时不可用");
         }
     }
 

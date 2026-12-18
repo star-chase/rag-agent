@@ -26,6 +26,9 @@ class DotenvEnvironmentPostProcessorTest {
                 JWT_SECRET="custom-local-jwt-secret-0123456789abcdef" # trailing comment
                 export INTERNAL_API_TOKEN='my-strong-token-value'
                 ENV=dev # inline comment
+                AGENT_LLM_MODEL=deepseek-flash
+                DEEPSEEK_API_KEY=sk-local-test-only
+                AGENT_DAILY_TOKEN_LIMIT=50000
                 UNKNOWN_KEY=should-ignore
                 """,
                 StandardCharsets.UTF_8
@@ -36,6 +39,9 @@ class DotenvEnvironmentPostProcessorTest {
                 .containsEntry("JWT_SECRET", "custom-local-jwt-secret-0123456789abcdef")
                 .containsEntry("INTERNAL_API_TOKEN", "my-strong-token-value")
                 .containsEntry("ENV", "dev")
+                .containsEntry("AGENT_LLM_MODEL", "deepseek-flash")
+                .containsEntry("DEEPSEEK_API_KEY", "sk-local-test-only")
+                .containsEntry("AGENT_DAILY_TOKEN_LIMIT", "50000")
                 .doesNotContainKey("DEBUG")
                 .doesNotContainKey("UNKNOWN_KEY");
 

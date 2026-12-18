@@ -61,6 +61,34 @@ public final class InternalAiDtos {
     ) {
     }
 
+    /** 纯检索请求（不调 LLM），供 Agent 的 search_knowledge_base 工具使用。 */
+    public record RagSearchRequest(
+            Long kbId,
+            Long userId,
+            String query,
+            Integer topK,
+            Integer maxCharsPerChunk
+    ) {
+    }
+
+    public record RagSearchChunk(
+            Integer index,
+            Long chunkId,
+            Long documentId,
+            String filename,
+            String content,
+            Double score
+    ) {
+    }
+
+    public record RagSearchResponse(
+            List<RagSearchChunk> chunks,
+            List<Map<String, Object>> sources,
+            boolean rewriteApplied,
+            String rewrittenQuery
+    ) {
+    }
+
     public record InternalHealthResponse(
             String status,
             Map<String, String> checks,

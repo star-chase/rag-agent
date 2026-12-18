@@ -49,7 +49,18 @@ public class DotenvEnvironmentPostProcessor implements EnvironmentPostProcessor,
             "S3_BUCKET",
             "RATE_LIMIT_PER_MINUTE",
             "QA_CACHE_TTL_SECONDS",
-            "RAG_STATIC_DIR"
+            "RAG_STATIC_DIR",
+            "AGENT_ENABLED",
+            "AGENT_LLM_BASE_URL",
+            "AGENT_LLM_API_KEY",
+            "DEEPSEEK_API_KEY",
+            "AGENT_LLM_MODEL",
+            "AGENT_MAX_STEPS",
+            "AGENT_MAX_TOOL_CALLS",
+            "AGENT_RUN_TIMEOUT_SECONDS",
+            "AGENT_LLM_TIMEOUT_SECONDS",
+            "AGENT_TOOL_TIMEOUT_SECONDS",
+            "AGENT_DAILY_TOKEN_LIMIT"
     );
 
     @Override

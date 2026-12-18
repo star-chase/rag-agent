@@ -152,11 +152,13 @@ async def rerank(
     candidates: list[RetrievedChunk],
     top_k: int | None = None,
     scorer: BatchScorer | None = None,
+    *,
+    allow_llm: bool = True,
 ) -> list[RerankedItem]:
     """对候选片段重排，返回 top_k 个带重排分数的结果。
 
     输入 candidates 应已按某种策略（如 RRF 融合）初筛，数量通常为 top_k*2，
-    这里做精排，把最相关的片段顶到最前。
+    这里做精排，把最相关的片段顶到最前。allow_llm=False 时禁用 llm 精排（仍允许 cross_encoder / rrf）。
     """
     if top_k is None:
         top_k = settings.rerank_top_k
@@ -164,6 +166,8 @@ async def rerank(
         return []
 
     mode = settings.rerank_mode
+    if mode == "llm" and not allow_llm:
+        return [RerankedItem(chunk=item, rerank_score=item.score) for item in candidates[:top_k]]
     if mode in ("llm", "cross_encoder"):
         default_scorer = _cross_encoder_score_batch if mode == "cross_encoder" else _llm_score_batch
         active_scorer = scorer or default_scorer

@@ -22,3 +22,6 @@ rag:
   rate-limit-per-minute: 30
   cache-ttl-seconds: 3600
   static-dir: ""
+  agent:
+    api-key: test-agent-key-not-real
+    base-url: http://127.0.0.1:9/v1
