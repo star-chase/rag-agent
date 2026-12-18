@@ -319,7 +319,9 @@ public class AgentService {
         });
         Long messageId = null;
         // 兜底文案（超时/失败/超步数）不落库：否则下一轮会被当作 assistant 历史再喂给模型
+        // 被 max_tokens 截断的部分回答虽然是模型原文（fallback=false），同样不完整，不落库
         boolean persistAnswer = !"cancelled".equals(result.status()) && !result.fallback()
+                && !"output_truncated".equals(result.errorCode())
                 && result.answer() != null && !result.answer().isBlank();
         if (persistAnswer) {
             List<Map<String, Object>> sources = p.ctx().sources();

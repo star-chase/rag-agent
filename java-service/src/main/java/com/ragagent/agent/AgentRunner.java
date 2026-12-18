@@ -57,6 +57,9 @@ public class AgentRunner {
     public static final String MAX_STEPS_ANSWER = "抱歉，这个问题需要的步骤超过了单次处理上限，请把问题拆小一些再试。";
     public static final String TIMEOUT_ANSWER = "抱歉，处理超时了，请稍后重试或换个问法。";
     public static final String FAILED_ANSWER = "抱歉，智能助手暂时不可用，请稍后重试。";
+    public static final String OUTPUT_TRUNCATED_ANSWER = "抱歉，回答因长度限制被截断了，请把问题拆小一些或稍后重试。";
+    public static final String CONTENT_FILTERED_ANSWER = "抱歉，这次回答未通过内容安全检查，请换个问法。";
+    public static final String EMPTY_RESPONSE_ANSWER = "抱歉，模型没有返回有效回答，请稍后重试或换个问法。";
     static final String FINAL_STEP_NOTE = "已到达本次处理的最后一步：不要再调用任何工具，请直接根据上面已有的工具结果回答用户；信息不足就如实说明。";
 
     private static final Logger log = LoggerFactory.getLogger(AgentRunner.class);
@@ -130,9 +133,31 @@ public class AgentRunner {
 
             if (!resp.hasToolCalls()) {
                 String answer = resp.content() == null ? "" : resp.content().trim();
-                if (finalStep && st.steps > 1) {
-                    return st.result("max_steps", answer.isEmpty() ? MAX_STEPS_ANSWER : answer, answer.isEmpty(),
-                            "max_steps_reached");
+                boolean forcedFinalAnswer = finalStep && st.steps > 1;
+                String finishReason = resp.finishReason();
+                // 模型输出被 max_tokens 截断 / 被内容安全过滤 / 返回空内容：不再静默当作成功回答
+                if ("length".equals(finishReason)) {
+                    // 已有部分输出时保留给用户看（fallback=false，不补发兜底 delta，避免流式下重复显示）；
+                    // 但它是不完整回答，由 AgentService 依据 error_code 决定不落库。没有输出时返回兜底文案。
+                    log.warn("Agent run_id={} step={} output truncated by max_tokens (finish_reason=length)", ctx.runId(), st.steps);
+                    return answer.isEmpty()
+                            ? st.result("failed", OUTPUT_TRUNCATED_ANSWER, true, "output_truncated")
+                            : st.result("failed", answer, false, "output_truncated");
+                }
+                if ("content_filter".equals(finishReason)) {
+                    // 被过滤的内容不可信，一律不回传、不落库
+                    log.warn("Agent run_id={} step={} output blocked by content filter", ctx.runId(), st.steps);
+                    return st.result("failed", CONTENT_FILTERED_ANSWER, true, "content_filtered");
+                }
+                if (answer.isEmpty()) {
+                    if (forcedFinalAnswer) {
+                        return st.result("max_steps", MAX_STEPS_ANSWER, true, "max_steps_reached");
+                    }
+                    log.warn("Agent run_id={} step={} empty model answer (finish_reason={})", ctx.runId(), st.steps, finishReason);
+                    return st.result("failed", EMPTY_RESPONSE_ANSWER, true, "empty_response");
+                }
+                if (forcedFinalAnswer) {
+                    return st.result("max_steps", answer, false, "max_steps_reached");
                 }
                 return st.result("succeeded", answer, false, null);
             }

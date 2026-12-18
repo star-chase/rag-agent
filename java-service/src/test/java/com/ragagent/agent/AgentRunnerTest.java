@@ -645,4 +645,123 @@ class AgentRunnerTest {
         assertThat(r.answer()).isEqualTo("汇总答案");
         assertThat(r.fallback()).isFalse();
     }
+
+    // ---- finish_reason / 空回答校验 ----
+
+    private static LlmResponse answerWith(String text, String finishReason) {
+        return new LlmResponse(text, List.of(), finishReason, null);
+    }
+
+    private AgentRunResult runOne(LlmResponse resp) {
+        return runner(new ScriptedLlm().then(resp)).run(initial(), ctx(), AgentListener.NOOP, () -> false);
+    }
+
+    @Test
+    void lengthFinishReasonWithPartialContentKeepsPartialButMarksFailed() {
+        AgentRunResult r = runOne(answerWith("部分回答，后面被截", "length"));
+        assertThat(r.status()).isEqualTo("failed");
+        assertThat(r.errorCode()).isEqualTo("output_truncated");
+        // 部分输出是模型原文：保留返回给用户，fallback=false（流式下已通过 delta 发出，不再补发）
+        assertThat(r.answer()).isEqualTo("部分回答，后面被截");
+        assertThat(r.fallback()).isFalse();
+    }
+
+    @Test
+    void lengthFinishReasonWithEmptyContentReturnsTruncatedFallback() {
+        for (String content : new String[]{null, "", "   \n"}) {
+            AgentRunResult r = runOne(answerWith(content, "length"));
+            assertThat(r.status()).isEqualTo("failed");
+            assertThat(r.errorCode()).isEqualTo("output_truncated");
+            assertThat(r.answer()).isEqualTo(AgentRunner.OUTPUT_TRUNCATED_ANSWER);
+            assertThat(r.fallback()).isTrue();
+        }
+    }
+
+    @Test
+    void contentFilterFinishReasonNeverReturnsModelContent() {
+        for (String content : new String[]{null, "", "被过滤前的部分内容"}) {
+            AgentRunResult r = runOne(answerWith(content, "content_filter"));
+            assertThat(r.status()).isEqualTo("failed");
+            assertThat(r.errorCode()).isEqualTo("content_filtered");
+            assertThat(r.answer()).isEqualTo(AgentRunner.CONTENT_FILTERED_ANSWER);
+            assertThat(r.fallback()).isTrue();
+        }
+    }
+
+    @Test
+    void blankContentIsEmptyResponseEvenWhenFinishReasonIsStopOrNull() {
+        for (String finish : new String[]{"stop", null}) {
+            for (String content : new String[]{null, "", " \t\n "}) {
+                AgentRunResult r = runOne(answerWith(content, finish));
+                assertThat(r.status()).as("finish=%s content=%s", finish, content).isEqualTo("failed");
+                assertThat(r.errorCode()).isEqualTo("empty_response");
+                assertThat(r.answer()).isEqualTo(AgentRunner.EMPTY_RESPONSE_ANSWER);
+                assertThat(r.fallback()).isTrue();
+            }
+        }
+    }
+
+    @Test
+    void normalStopOrNullFinishReasonWithContentStillSucceeds() {
+        for (String finish : new String[]{"stop", null}) {
+            AgentRunResult r = runOne(answerWith("  正常回答  ", finish));
+            assertThat(r.status()).isEqualTo("succeeded");
+            assertThat(r.errorCode()).isNull();
+            assertThat(r.answer()).isEqualTo("正常回答");
+            assertThat(r.fallback()).isFalse();
+        }
+    }
+
+    @Test
+    void finalStepForcedAnswerAlsoChecksFinishReasonAndEmptyContent() {
+        props.setMaxSteps(2);
+        // 最后一步被截断：不能当作 max_steps 下的正常作答
+        ScriptedLlm truncated = new ScriptedLlm()
+                .then(call("c1", "echo", "{\"text\":\"hello\"}", null))
+                .then(answerWith("根据工具结果：hel", "length"));
+        AgentRunResult r = runner(truncated).run(initial(), ctx(), AgentListener.NOOP, () -> false);
+        assertThat(r.status()).isEqualTo("failed");
+        assertThat(r.errorCode()).isEqualTo("output_truncated");
+        assertThat(r.answer()).isEqualTo("根据工具结果：hel");
+        assertThat(r.fallback()).isFalse();
+
+        ScriptedLlm filtered = new ScriptedLlm()
+                .then(call("c1", "echo", "{\"text\":\"hello\"}", null))
+                .then(answerWith("xxx", "content_filter"));
+        r = runner(filtered).run(initial(), ctx(), AgentListener.NOOP, () -> false);
+        assertThat(r.status()).isEqualTo("failed");
+        assertThat(r.errorCode()).isEqualTo("content_filtered");
+        assertThat(r.fallback()).isTrue();
+
+        // 最后一步空回答：保持原有 max_steps 兜底语义
+        ScriptedLlm empty = new ScriptedLlm()
+                .then(call("c1", "echo", "{\"text\":\"hello\"}", null))
+                .then(answerWith("  ", "stop"));
+        r = runner(empty).run(initial(), ctx(), AgentListener.NOOP, () -> false);
+        assertThat(r.status()).isEqualTo("max_steps");
+        assertThat(r.errorCode()).isEqualTo("max_steps_reached");
+        assertThat(r.answer()).isEqualTo(AgentRunner.MAX_STEPS_ANSWER);
+        assertThat(r.fallback()).isTrue();
+    }
+
+    @Test
+    void truncatedPartialAnswerIsStreamedOnceAndNotResentAsFallback() {
+        List<String> deltas = new ArrayList<>();
+        AgentListener listener = new AgentListener() {
+            @Override
+            public void onDelta(String text) {
+                deltas.add(text);
+            }
+
+            @Override
+            public boolean streaming() {
+                return true;
+            }
+        };
+        AgentRunResult r = runner(new ScriptedLlm().then(answerWith("部分回答", "length")))
+                .run(initial(), ctx(), listener, () -> false);
+        assertThat(deltas).containsExactly("部分回答");
+        assertThat(r.fallback()).isFalse();
+        assertThat(r.errorCode()).isEqualTo("output_truncated");
+    }
 }

@@ -544,6 +544,83 @@ class AgentApiIntegrationTest {
     }
 
     @Test
+    void truncatedFilteredAndEmptyAnswersAreNotPersistedAsHistory() throws Exception {
+        String token = registerAndLogin("agent-trunc@example.com");
+        long kb = createKb(token, "截断库");
+        long conv = createConversation(token, kb);
+
+        script.add(new LlmResponse("部分回答，后面被截", List.of(), "length", null));
+        JsonNode truncated = agentChat(token, conv, "第一问");
+        assertThat(truncated.get("status").asText()).isEqualTo("failed");
+        assertThat(truncated.get("answer").asText()).isEqualTo("部分回答，后面被截");
+        assertThat(truncated.get("message_id").isNull()).isTrue();
+
+        script.add(new LlmResponse("不该回传的内容", List.of(), "content_filter", null));
+        JsonNode filtered = agentChat(token, conv, "第二问");
+        assertThat(filtered.get("status").asText()).isEqualTo("failed");
+        assertThat(filtered.get("answer").asText()).isEqualTo(com.ragagent.agent.AgentRunner.CONTENT_FILTERED_ANSWER);
+        assertThat(filtered.get("message_id").isNull()).isTrue();
+
+        script.add(new LlmResponse("   ", List.of(), "stop", null));
+        JsonNode empty = agentChat(token, conv, "第三问");
+        assertThat(empty.get("status").asText()).isEqualTo("failed");
+        assertThat(empty.get("answer").asText()).isEqualTo(com.ragagent.agent.AgentRunner.EMPTY_RESPONSE_ANSWER);
+        assertThat(empty.get("message_id").isNull()).isTrue();
+
+        script.add(answer("第四问的回答"));
+        JsonNode ok = agentChat(token, conv, "第四问");
+        assertThat(ok.get("status").asText()).isEqualTo("succeeded");
+        assertThat(ok.get("message_id").isNull()).isFalse();
+        // 下一轮历史里没有截断的部分回答、被过滤内容或兜底文案
+        List<LlmMessage> history = llmInputs.get(llmInputs.size() - 1);
+        assertThat(history).noneSatisfy(m -> assertThat(m.content()).isEqualTo("部分回答，后面被截"));
+        assertThat(history).noneSatisfy(m -> assertThat(m.content()).contains("不该回传的内容"));
+        assertThat(history).noneSatisfy(m -> assertThat(m.content()).isEqualTo(com.ragagent.agent.AgentRunner.EMPTY_RESPONSE_ANSWER));
+
+        MvcResult msgs = mockMvc.perform(get("/api/v1/conversations/" + conv + "/messages").header(HttpHeaders.AUTHORIZATION, token))
+                .andExpect(status().isOk()).andReturn();
+        JsonNode list = objectMapper.readTree(msgs.getResponse().getContentAsString(StandardCharsets.UTF_8));
+        assertThat(list).extracting(n -> n.get("content").asText())
+                .containsExactly("第一问", "第二问", "第三问", "第四问", "第四问的回答");
+    }
+
+    @Test
+    void streamedTruncatedPartialAnswerIsSentOnceAndRunRecordsErrorCode() throws Exception {
+        String token = registerAndLogin("agent-trunc-stream@example.com");
+        long kb = createKb(token, "流式截断库");
+        long conv = createConversation(token, kb);
+        script.add(new LlmResponse("流式部分回答", List.of(), "length", null));
+        MvcResult async = mockMvc.perform(post("/api/v1/agent/chat-stream")
+                        .header(HttpHeaders.AUTHORIZATION, token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"conversation_id\":" + conv + ",\"message\":\"讲详细点\"}"))
+                .andExpect(request().asyncStarted())
+                .andReturn();
+        MvcResult done = mockMvc.perform(asyncDispatch(async)).andExpect(status().isOk()).andReturn();
+        List<JsonNode> events = new ArrayList<>();
+        for (String line : done.getResponse().getContentAsString(StandardCharsets.UTF_8).split("\n")) {
+            if (line.startsWith("data:")) {
+                events.add(objectMapper.readTree(line.substring(5).trim()));
+            }
+        }
+        List<JsonNode> deltas = events.stream().filter(e -> "delta".equals(e.get("type").asText())).toList();
+        assertThat(deltas).hasSize(1);
+        assertThat(deltas.get(0).get("text").asText()).isEqualTo("流式部分回答");
+        JsonNode last = events.get(events.size() - 1);
+        assertThat(last.get("type").asText()).isEqualTo("done");
+        assertThat(last.get("status").asText()).isEqualTo("failed");
+        assertThat(last.get("fallback").asBoolean()).isFalse();
+        assertThat(last.get("message_id").isNull()).isTrue();
+
+        MvcResult run = mockMvc.perform(get("/api/v1/agent/runs/" + last.get("run_id").asLong())
+                        .header(HttpHeaders.AUTHORIZATION, token))
+                .andExpect(status().isOk()).andReturn();
+        JsonNode runJson = objectMapper.readTree(run.getResponse().getContentAsString(StandardCharsets.UTF_8));
+        assertThat(runJson.get("status").asText()).isEqualTo("failed");
+        assertThat(runJson.get("error_code").asText()).isEqualTo("output_truncated");
+    }
+
+    @Test
     void dailyTokenBudgetReturns429WhenExhausted() throws Exception {
         String token = registerAndLogin("agent-heidi@example.com");
         long kb = createKb(token, "额度库");
