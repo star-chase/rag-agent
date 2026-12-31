@@ -101,8 +101,8 @@ _KEYWORD_SQL = text(
         ) terms
     ) q ON q.tsq IS NOT NULL
     WHERE c.knowledge_base_id = :kb_id
-      AND to_tsvector('jiebacfg', c.content) @@ to_tsquery('simple', q.tsq)
-    ORDER BY ts_rank(to_tsvector('jiebacfg', c.content), to_tsquery('simple', q.tsq)) DESC,
+      AND c.content_tsv @@ to_tsquery('simple', q.tsq)
+    ORDER BY ts_rank(c.content_tsv, to_tsquery('simple', q.tsq)) DESC,
              c.id DESC
     LIMIT :limit
     """
@@ -193,15 +193,15 @@ def _build_hybrid_cte_sql(vec_type: str):
             SELECT
                 c.id,
                 ROW_NUMBER() OVER (
-                    ORDER BY ts_rank(to_tsvector('jiebacfg', c.content), to_tsquery('simple', q.tsq)) DESC,
+                    ORDER BY ts_rank(c.content_tsv, to_tsquery('simple', q.tsq)) DESC,
                              c.id DESC
                 ) AS k_rank
             FROM chunks AS c
             CROSS JOIN query_terms AS q
             WHERE q.tsq IS NOT NULL
               AND c.knowledge_base_id = :kb_id
-              AND to_tsvector('jiebacfg', c.content) @@ to_tsquery('simple', q.tsq)
-            ORDER BY ts_rank(to_tsvector('jiebacfg', c.content), to_tsquery('simple', q.tsq)) DESC,
+              AND c.content_tsv @@ to_tsquery('simple', q.tsq)
+            ORDER BY ts_rank(c.content_tsv, to_tsquery('simple', q.tsq)) DESC,
                      c.id DESC
             LIMIT :cand_limit
         ),

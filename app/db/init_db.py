@@ -91,10 +91,15 @@ async def init() -> None:
         await conn.execute(text("CREATE INDEX IF NOT EXISTS idx_documents_kb_id ON documents (knowledge_base_id)"))
         await conn.execute(text("DROP INDEX IF EXISTS idx_chunks_token_tsv"))
         await conn.execute(text("ALTER TABLE chunks DROP COLUMN IF EXISTS token_text"))
+        # 关键词检索读取持久化生成列 content_tsv（旧表达式索引 idx_chunks_content_jieba 已由迁移替换）
         await conn.execute(text(
-            "CREATE INDEX IF NOT EXISTS idx_chunks_content_jieba "
-            "ON chunks USING gin (to_tsvector('jiebacfg', content))"
+            "ALTER TABLE chunks ADD COLUMN IF NOT EXISTS content_tsv tsvector "
+            "GENERATED ALWAYS AS (to_tsvector('jiebacfg', content)) STORED"
         ))
+        await conn.execute(text(
+            "CREATE INDEX IF NOT EXISTS idx_chunks_content_tsv ON chunks USING gin (content_tsv)"
+        ))
+        await conn.execute(text("DROP INDEX IF EXISTS idx_chunks_content_jieba"))
 
     async with AsyncSessionLocal() as db:
         await db.execute(text("SELECT 1"))

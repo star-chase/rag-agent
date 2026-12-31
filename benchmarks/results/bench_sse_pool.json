@@ -1,0 +1,40 @@
+{
+  "timestamp": "2026-12-31T18:02:54+0800",
+  "config": {
+    "hikari_maximum_pool_size": 10,
+    "hikari_connection_timeout_ms": 5000,
+    "concurrency": 50,
+    "mock_llm_stream_duration_ms": 2500,
+    "mock_llm_delta_chunks": 25,
+    "sampler_interval_ms": 30
+  },
+  "requests": {
+    "total": 50,
+    "succeeded": 50,
+    "failed": 0,
+    "success_rate": 1.0,
+    "wall_time_ms": 7911.19,
+    "ttft_ms": {
+      "p50": 4314.47,
+      "p95": 5472.16,
+      "max": 5488.73
+    },
+    "total_duration_ms": {
+      "p50": 6729.82,
+      "p95": 7881.54,
+      "max": 7902.69
+    }
+  },
+  "hikari_pg_stat_activity": {
+    "samples_collected": 83,
+    "peak_total_jdbc_conns": 6,
+    "peak_active_conns": 1,
+    "peak_idle_in_tx_conns": 0,
+    "peak_busy_conns": 1,
+    "avg_busy_conns": 0.012,
+    "zero_busy_sample_ratio": 0.988,
+    "hikari_connection_timeouts": 0
+  },
+  "baseline_contrast_note": "In a traditional single-transaction SSE design holding 1 DB connection for the entire 2.5s stream, 50 concurrent streams on a 10-connection pool require 5 sequential waves (~12.5s total); requests in waves 3-5 wait >= 5.0s and hit HikariCP connection-timeout=5000ms.",
+  "sample_failures": []
+}

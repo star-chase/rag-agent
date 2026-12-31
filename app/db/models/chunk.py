@@ -1,11 +1,21 @@
 """文本分块模型：携带 embedding 向量，是向量检索的基本单元；支持可选父子块（Small-to-Big）。"""
 from pgvector.sqlalchemy import HALFVEC, Vector
-from sqlalchemy import ForeignKey, Integer, Text
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy import Computed, ForeignKey, Index, Integer, Text
+from sqlalchemy.ext.compiler import compiles
+from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.config import settings
 from app.db.base import Base, TimestampMixin
+
+
+class _PgOnlyComputed(Computed):
+    """PostgreSQL 上渲染为 GENERATED ALWAYS AS (...) STORED；SQLite 单测库没有 to_tsvector，退化为普通列。"""
+
+
+@compiles(_PgOnlyComputed, "sqlite")
+def _compile_pg_only_computed_sqlite(element, compiler, **kw):  # noqa: ANN001, ANN202
+    return ""
 
 
 def embedding_column():
@@ -56,6 +66,14 @@ class Chunk(TimestampMixin, Base):
     content: Mapped[str] = mapped_column(Text, nullable=False)
     embedding: Mapped[list[float]] = mapped_column(embedding_column(), nullable=True)
     meta: Mapped[dict | None] = mapped_column(JSONB, nullable=True)  # 页码/标题/父子块等元数据
+    # pg_jieba 分词结果持久化列，关键词检索的 @@ 与 ts_rank 直接读取，避免逐行重新分词
+    content_tsv: Mapped[str | None] = mapped_column(
+        TSVECTOR().with_variant(Text(), "sqlite"),
+        _PgOnlyComputed("to_tsvector('jiebacfg', content)", persisted=True),
+        nullable=True,
+    )
+
+    __table_args__ = (Index("idx_chunks_content_tsv", "content_tsv", postgresql_using="gin"),)
 
     document = relationship("Document", back_populates="chunks")
     parent = relationship("ParentChunk", back_populates="children")
