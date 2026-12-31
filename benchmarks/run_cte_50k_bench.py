@@ -120,6 +120,7 @@ async def build_50k_kb() -> tuple[int, list[tuple[str, list[float]]]]:
         print("[50k KB] Dropping HNSW & GIN indexes for fast bulk load...")
         await conn.execute("DROP INDEX IF EXISTS idx_chunks_embedding_hnsw;")
         await conn.execute("DROP INDEX IF EXISTS idx_chunks_content_jieba;")
+        await conn.execute("DROP INDEX IF EXISTS idx_chunks_content_tsv;")
 
         rng = np.random.default_rng(2026)
         t_copy = time.perf_counter()
@@ -157,7 +158,11 @@ async def build_50k_kb() -> tuple[int, list[tuple[str, list[float]]]]:
         print(f"[50k KB] HNSW index built in {t_hnsw:.1f}s")
 
         t_gin0 = time.perf_counter()
-        await conn.execute("CREATE INDEX idx_chunks_content_jieba ON chunks USING gin (to_tsvector('jiebacfg', content));")
+        has_tsv = await conn.fetchval("SELECT count(*) FROM information_schema.columns WHERE table_name='chunks' AND column_name='content_tsv'")
+        if has_tsv:
+            await conn.execute("CREATE INDEX idx_chunks_content_tsv ON chunks USING gin (content_tsv);")
+        else:
+            await conn.execute("CREATE INDEX idx_chunks_content_jieba ON chunks USING gin (to_tsvector('jiebacfg', content));")
         t_gin = time.perf_counter() - t_gin0
         print(f"[50k KB] GIN pg_jieba index built in {t_gin:.1f}s")
 
