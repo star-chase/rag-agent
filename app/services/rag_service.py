@@ -176,18 +176,25 @@ def _build_hybrid_cte_sql(vec_type: str):
                 LIMIT :term_limit
             ) terms
         ),
-        vector_hits AS (
+        vector_nearest AS (
+            -- 内层只按余弦距离排序并截断，使 pgvector 能使用 idx_chunks_embedding_hnsw。
+            -- 知识库过滤保留在内层，由 hnsw.iterative_scan 继续扫描以补足过滤后的候选。
             SELECT
                 c.id,
-                ROW_NUMBER() OVER (
-                    ORDER BY c.embedding <=> CAST(:qvec AS {vec_type}) ASC, c.id ASC
-                ) AS v_rank,
-                1.0 - (c.embedding <=> CAST(:qvec AS {vec_type})) AS similarity
+                c.embedding <=> CAST(:qvec AS {vec_type}) AS distance
             FROM chunks AS c
             WHERE c.knowledge_base_id = :kb_id
               AND c.embedding IS NOT NULL
-            ORDER BY c.embedding <=> CAST(:qvec AS {vec_type}) ASC, c.id ASC
+            ORDER BY c.embedding <=> CAST(:qvec AS {vec_type}) ASC
             LIMIT :cand_limit
+        ),
+        vector_hits AS (
+            -- 仅对取回的候选重新排序并编号；relaxed_order 迭代扫描返回的顺序可能不完全严格。
+            SELECT
+                n.id,
+                ROW_NUMBER() OVER (ORDER BY n.distance ASC, n.id ASC) AS v_rank,
+                1.0 - n.distance AS similarity
+            FROM vector_nearest AS n
         ),
         keyword_hits AS (
             SELECT

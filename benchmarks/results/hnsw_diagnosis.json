@@ -1,0 +1,313 @@
+{
+  "timestamp": "2026-12-31T21:52:17+0800",
+  "kb_id": 6,
+  "query": "国家法定节假日共多少天",
+  "settings": [
+    "[1]",
+    "hnsw.ef_search=40",
+    "hnsw.iterative_scan=strict_order",
+    "hnsw.max_scan_tuples=20000",
+    "random_page_cost=4",
+    "shared_buffers=16384",
+    "work_mem=4096",
+    "CREATE INDEX idx_chunks_embedding_hnsw ON public.chunks USING hnsw (embedding vector_cosine_ops)"
+  ],
+  "variants": {
+    "pure_vector": {
+      "uses_hnsw": true,
+      "execution_ms": 3.212,
+      "scan_nodes": [
+        "->  Index Scan using idx_chunks_embedding_hnsw on chunks c  (cost=2560.95..261937.20 rows=50030 width=12) (actual time=1.813..3.182 rows=10 loops=1)"
+      ],
+      "plan": [
+        "Limit  (cost=2560.95..2612.79 rows=10 width=12) (actual time=1.815..3.187 rows=10 loops=1)",
+        "  Buffers: shared hit=2090",
+        "  ->  Index Scan using idx_chunks_embedding_hnsw on chunks c  (cost=2560.95..261937.20 rows=50030 width=12) (actual time=1.813..3.182 rows=10 loops=1)",
+        "        Order By: (embedding <=> '[...向量...]'::vector)",
+        "        Filter: ((embedding IS NOT NULL) AND (knowledge_base_id = 6))",
+        "        Rows Removed by Filter: 58",
+        "        Buffers: shared hit=2090",
+        "Planning:",
+        "  Buffers: shared hit=1",
+        "Planning Time: 0.137 ms",
+        "Execution Time: 3.212 ms"
+      ]
+    },
+    "cte_vector_original": {
+      "uses_hnsw": false,
+      "execution_ms": 1316.324,
+      "scan_nodes": [
+        "->  WindowAgg  (cost=13010.07..20087.63 rows=50030 width=28) (actual time=1308.800..1315.713 rows=10 loops=1)",
+        "->  Sort  (cost=12010.04..12062.16 rows=20846 width=30) (actual time=150.605..150.608 rows=3 loops=3)",
+        "->  Parallel Seq Scan on chunks c  (cost=0.00..10514.60 rows=20846 width=30) (actual time=0.019..139.145 rows=16667 loops=3)"
+      ],
+      "plan": [
+        "Limit  (cost=13010.07..13011.48 rows=10 width=28) (actual time=1308.802..1315.724 rows=10 loops=1)",
+        "  Buffers: shared hit=181372 read=45715, temp read=260 written=271",
+        "  ->  WindowAgg  (cost=13010.07..20087.63 rows=50030 width=28) (actual time=1308.800..1315.713 rows=10 loops=1)",
+        "        Buffers: shared hit=181372 read=45715, temp read=260 written=271",
+        "        ->  Gather Merge  (cost=13010.07..18836.88 rows=50030 width=30) (actual time=1308.768..1315.678 rows=10 loops=1)",
+        "              Workers Planned: 2",
+        "              Workers Launched: 2",
+        "              Buffers: shared hit=181372 read=45715, temp read=260 written=271",
+        "              ->  Sort  (cost=12010.04..12062.16 rows=20846 width=30) (actual time=150.605..150.608 rows=3 loops=3)",
+        "                    Sort Key: ((embedding <=> '[...向量...]'::vector)), id",
+        "                    Sort Method: external merge  Disk: 2160kB",
+        "                    Buffers: shared hit=181372 read=45715, temp read=260 written=271",
+        "                    Worker 0:  Sort Method: quicksort  Memory: 25kB",
+        "                    Worker 1:  Sort Method: quicksort  Memory: 25kB",
+        "                    ->  Parallel Seq Scan on chunks c  (cost=0.00..10514.60 rows=20846 width=30) (actual time=0.019..139.145 rows=16667 loops=3)",
+        "                          Filter: ((embedding IS NOT NULL) AND (knowledge_base_id = 6))",
+        "                          Rows Removed by Filter: 1669",
+        "                          Buffers: shared hit=181291 read=45708",
+        "Planning Time: 0.140 ms",
+        "Execution Time: 1316.324 ms"
+      ]
+    },
+    "secondary_order_only": {
+      "uses_hnsw": false,
+      "execution_ms": 272.448,
+      "scan_nodes": [
+        "->  Sort  (cost=12069.78..12194.86 rows=50030 width=12) (actual time=272.418..272.420 rows=10 loops=1)",
+        "->  Seq Scan on chunks c  (cost=0.00..10988.65 rows=50030 width=12) (actual time=0.026..265.305 rows=50000 loops=1)"
+      ],
+      "plan": [
+        "Limit  (cost=12069.78..12069.81 rows=10 width=12) (actual time=272.420..272.424 rows=10 loops=1)",
+        "  Buffers: shared hit=181291 read=45708",
+        "  ->  Sort  (cost=12069.78..12194.86 rows=50030 width=12) (actual time=272.418..272.420 rows=10 loops=1)",
+        "        Sort Key: ((embedding <=> '[...向量...]'::vector)), id",
+        "        Sort Method: top-N heapsort  Memory: 25kB",
+        "        Buffers: shared hit=181291 read=45708",
+        "        ->  Seq Scan on chunks c  (cost=0.00..10988.65 rows=50030 width=12) (actual time=0.026..265.305 rows=50000 loops=1)",
+        "              Filter: ((embedding IS NOT NULL) AND (knowledge_base_id = 6))",
+        "              Rows Removed by Filter: 5006",
+        "              Buffers: shared hit=181291 read=45708",
+        "Planning Time: 0.132 ms",
+        "Execution Time: 272.448 ms"
+      ]
+    },
+    "window_only": {
+      "uses_hnsw": false,
+      "execution_ms": 1102.907,
+      "scan_nodes": [
+        "->  WindowAgg  (cost=13010.07..19837.48 rows=50030 width=20) (actual time=1096.047..1102.857 rows=10 loops=1)",
+        "->  Sort  (cost=12010.04..12062.16 rows=20846 width=12) (actual time=104.605..104.608 rows=3 loops=3)",
+        "->  Parallel Seq Scan on chunks c  (cost=0.00..10514.60 rows=20846 width=12) (actual time=0.022..98.680 rows=16667 loops=3)"
+      ],
+      "plan": [
+        "Limit  (cost=13010.07..13011.43 rows=10 width=20) (actual time=1096.050..1102.866 rows=10 loops=1)",
+        "  Buffers: shared hit=181372 read=45715",
+        "  ->  WindowAgg  (cost=13010.07..19837.48 rows=50030 width=20) (actual time=1096.047..1102.857 rows=10 loops=1)",
+        "        Buffers: shared hit=181372 read=45715",
+        "        ->  Gather Merge  (cost=13010.07..18836.88 rows=50030 width=12) (actual time=1096.020..1102.826 rows=10 loops=1)",
+        "              Workers Planned: 2",
+        "              Workers Launched: 2",
+        "              Buffers: shared hit=181372 read=45715",
+        "              ->  Sort  (cost=12010.04..12062.16 rows=20846 width=12) (actual time=104.605..104.608 rows=3 loops=3)",
+        "                    Sort Key: ((embedding <=> '[...向量...]'::vector)), id",
+        "                    Sort Method: quicksort  Memory: 3490kB",
+        "                    Buffers: shared hit=181372 read=45715",
+        "                    Worker 0:  Sort Method: quicksort  Memory: 25kB",
+        "                    Worker 1:  Sort Method: quicksort  Memory: 25kB",
+        "                    ->  Parallel Seq Scan on chunks c  (cost=0.00..10514.60 rows=20846 width=12) (actual time=0.022..98.680 rows=16667 loops=3)",
+        "                          Filter: ((embedding IS NOT NULL) AND (knowledge_base_id = 6))",
+        "                          Rows Removed by Filter: 1669",
+        "                          Buffers: shared hit=181291 read=45708",
+        "Planning Time: 0.168 ms",
+        "Execution Time: 1102.907 ms"
+      ]
+    },
+    "nested_limit_then_window": {
+      "uses_hnsw": true,
+      "execution_ms": 2.782,
+      "scan_nodes": [
+        "WindowAgg  (cost=2566.14..2613.42 rows=10 width=20) (actual time=2.759..2.763 rows=10 loops=1)",
+        "->  Incremental Sort  (cost=2566.14..2613.24 rows=10 width=12) (actual time=2.755..2.757 rows=10 loops=1)",
+        "->  Index Scan using idx_chunks_embedding_hnsw on chunks c  (cost=2560.95..261937.20 rows=50030 width=12) (actual time=1.523..2.745 rows=10 loops=1)"
+      ],
+      "plan": [
+        "WindowAgg  (cost=2566.14..2613.42 rows=10 width=20) (actual time=2.759..2.763 rows=10 loops=1)",
+        "  Buffers: shared hit=2090",
+        "  ->  Incremental Sort  (cost=2566.14..2613.24 rows=10 width=12) (actual time=2.755..2.757 rows=10 loops=1)",
+        "        Sort Key: ((c.embedding <=> '[...向量...]'::vector)), c.id",
+        "        Presorted Key: ((c.embedding <=> '[...向量...]'::vector))",
+        "        Full-sort Groups: 1  Sort Method: quicksort  Average Memory: 25kB  Peak Memory: 25kB",
+        "        Buffers: shared hit=2090",
+        "        ->  Limit  (cost=2560.95..2612.79 rows=10 width=12) (actual time=1.524..2.748 rows=10 loops=1)",
+        "              Buffers: shared hit=2090",
+        "              ->  Index Scan using idx_chunks_embedding_hnsw on chunks c  (cost=2560.95..261937.20 rows=50030 width=12) (actual time=1.523..2.745 rows=10 loops=1)",
+        "                    Order By: (embedding <=> '[...向量...]'::vector)",
+        "                    Filter: ((embedding IS NOT NULL) AND (knowledge_base_id = 6))",
+        "                    Rows Removed by Filter: 58",
+        "                    Buffers: shared hit=2090",
+        "Planning:",
+        "  Buffers: shared hit=1",
+        "Planning Time: 0.092 ms",
+        "Execution Time: 2.782 ms"
+      ]
+    },
+    "hybrid_current": {
+      "uses_hnsw": false,
+      "execution_ms": 1643.416,
+      "scan_nodes": [
+        "->  Sort  (cost=14220.45..14220.47 rows=10 width=45) (actual time=1642.493..1642.719 rows=10 loops=1)",
+        "->  WindowAgg  (cost=1122.31..1190.44 rows=250 width=16) (actual time=143.507..143.521 rows=10 loops=1)",
+        "->  Sort  (cost=1122.31..1122.94 rows=250 width=8) (actual time=143.481..143.486 rows=10 loops=1)",
+        "->  Sort  (cost=0.39..0.42 rows=10 width=40) (actual time=0.079..0.082 rows=5 loops=1)",
+        "->  WindowAgg  (cost=0.00..0.23 rows=10 width=40) (actual time=0.066..0.071 rows=5 loops=1)",
+        "->  Function Scan on unnest t  (cost=0.00..0.10 rows=10 width=32) (actual time=0.062..0.064 rows=5 loops=1)",
+        "->  Bitmap Heap Scan on chunks c_1  (cost=18.79..1046.25 rows=250 width=562) (actual time=2.096..52.314 rows=3733 loops=1)",
+        "->  Bitmap Index Scan on idx_chunks_content_tsv  (cost=0.00..18.72 rows=275 width=0) (actual time=1.284..1.284 rows=4122 loops=1)",
+        "->  Subquery Scan on v  (cost=13010.07..13011.58 rows=10 width=20) (actual time=1498.025..1498.281 rows=10 loops=1)",
+        "->  WindowAgg  (cost=13010.07..20087.63 rows=50030 width=28) (actual time=1497.993..1498.219 rows=10 loops=1)",
+        "->  Sort  (cost=12010.04..12062.16 rows=20846 width=30) (actual time=113.194..113.198 rows=3 loops=3)",
+        "->  Parallel Seq Scan on chunks c_2  (cost=0.00..10514.60 rows=20846 width=30) (actual time=0.017..103.585 rows=16667 loops=3)",
+        "->  Index Scan using chunks_pkey on chunks c  (cost=0.29..8.31 rows=1 width=22) (actual time=0.019..0.019 rows=1 loops=20)"
+      ],
+      "plan": [
+        "Limit  (cost=14220.45..14220.47 rows=10 width=45) (actual time=1642.494..1642.724 rows=10 loops=1)",
+        "  Buffers: shared hit=189041 read=48471, temp read=260 written=271",
+        "  ->  Sort  (cost=14220.45..14220.47 rows=10 width=45) (actual time=1642.493..1642.719 rows=10 loops=1)",
+        "        Sort Key: ((COALESCE((1.0 / ((60 + v.v_rank))::numeric), 0.0) + COALESCE((1.0 / ((60 + (row_number() OVER (?))))::numeric), 0.0))) DESC, (COALESCE(v.id, c_1.id))",
+        "        Sort Method: quicksort  Memory: 26kB",
+        "        Buffers: shared hit=189041 read=48471, temp read=260 written=271",
+        "        ->  Nested Loop  (cost=14134.31..14220.28 rows=10 width=45) (actual time=1641.734..1642.665 rows=20 loops=1)",
+        "              Buffers: shared hit=189041 read=48471, temp read=260 written=271",
+        "              ->  Hash Full Join  (cost=14134.02..14136.98 rows=10 width=32) (actual time=1641.617..1641.888 rows=20 loops=1)",
+        "                    Hash Cond: (c_1.id = v.id)",
+        "                    Buffers: shared hit=188971 read=48438, temp read=260 written=271",
+        "                    ->  Limit  (cost=1122.31..1125.04 rows=10 width=16) (actual time=143.511..143.534 rows=10 loops=1)",
+        "                          Buffers: shared hit=5763 read=4559",
+        "                          ->  WindowAgg  (cost=1122.31..1190.44 rows=250 width=16) (actual time=143.507..143.521 rows=10 loops=1)",
+        "                                Buffers: shared hit=5763 read=4559",
+        "                                ->  Sort  (cost=1122.31..1122.94 rows=250 width=8) (actual time=143.481..143.486 rows=10 loops=1)",
+        "                                      Sort Key: (ts_rank(c_1.content_tsv, to_tsquery('simple'::regconfig, (string_agg(quote_literal(t.lexeme), ' | '::text ORDER BY (row_number() OVER (?))))))) DESC, c_1.id DESC",
+        "                                      Sort Method: quicksort  Memory: 213kB",
+        "                                      Buffers: shared hit=5763 read=4559",
+        "                                      ->  Nested Loop  (cost=19.26..1112.36 rows=250 width=8) (actual time=2.358..138.659 rows=3733 loops=1)",
+        "                                            Buffers: shared hit=5763 read=4559",
+        "                                            ->  Aggregate  (cost=0.47..0.48 rows=1 width=32) (actual time=0.104..0.108 rows=1 loops=1)",
+        "                                                  Filter: (string_agg(quote_literal(t.lexeme), ' | '::text ORDER BY (row_number() OVER (?))) IS NOT NULL)",
+        "                                                  ->  Sort  (cost=0.39..0.42 rows=10 width=40) (actual time=0.079..0.082 rows=5 loops=1)",
+        "                                                        Sort Key: (row_number() OVER (?))",
+        "                                                        Sort Method: quicksort  Memory: 25kB",
+        "                                                        ->  Limit  (cost=0.00..0.23 rows=10 width=40) (actual time=0.067..0.073 rows=5 loops=1)",
+        "                                                              ->  WindowAgg  (cost=0.00..0.23 rows=10 width=40) (actual time=0.066..0.071 rows=5 loops=1)",
+        "                                                                    ->  Function Scan on unnest t  (cost=0.00..0.10 rows=10 width=32) (actual time=0.062..0.064 rows=5 loops=1)",
+        "                                            ->  Bitmap Heap Scan on chunks c_1  (cost=18.79..1046.25 rows=250 width=562) (actual time=2.096..52.314 rows=3733 loops=1)",
+        "                                                  Recheck Cond: (content_tsv @@ to_tsquery('simple'::regconfig, (string_agg(quote_literal(t.lexeme), ' | '::text ORDER BY (row_number() OVER (?))))))",
+        "                                                  Filter: (knowledge_base_id = 6)",
+        "                                                  Rows Removed by Filter: 389",
+        "                                                  Heap Blocks: exact=3334",
+        "                                                  Buffers: shared hit=16 read=3336",
+        "                                                  ->  Bitmap Index Scan on idx_chunks_content_tsv  (cost=0.00..18.72 rows=275 width=0) (actual time=1.284..1.284 rows=4122 loops=1)",
+        "                                                        Index Cond: (content_tsv @@ to_tsquery('simple'::regconfig, (string_agg(quote_literal(t.lexeme), ' | '::text ORDER BY (row_number() OVER (?))))))",
+        "                                                        Buffers: shared hit=4 read=14",
+        "                    ->  Hash  (cost=13011.58..13011.58 rows=10 width=20) (actual time=1498.092..1498.303 rows=10 loops=1)",
+        "                          Buckets: 1024  Batches: 1  Memory Usage: 9kB",
+        "                          Buffers: shared hit=183208 read=43879, temp read=260 written=271",
+        "                          ->  Subquery Scan on v  (cost=13010.07..13011.58 rows=10 width=20) (actual time=1498.025..1498.281 rows=10 loops=1)",
+        "                                Buffers: shared hit=183208 read=43879, temp read=260 written=271",
+        "                                ->  Limit  (cost=13010.07..13011.48 rows=10 width=28) (actual time=1497.995..1498.229 rows=10 loops=1)",
+        "                                      Buffers: shared hit=183208 read=43879, temp read=260 written=271",
+        "                                      ->  WindowAgg  (cost=13010.07..20087.63 rows=50030 width=28) (actual time=1497.993..1498.219 rows=10 loops=1)",
+        "                                            Buffers: shared hit=183208 read=43879, temp read=260 written=271",
+        "                                            ->  Gather Merge  (cost=13010.07..18836.88 rows=50030 width=30) (actual time=1497.966..1498.181 rows=10 loops=1)",
+        "                                                  Workers Planned: 2",
+        "                                                  Workers Launched: 2",
+        "                                                  Buffers: shared hit=183208 read=43879, temp read=260 written=271",
+        "                                                  ->  Sort  (cost=12010.04..12062.16 rows=20846 width=30) (actual time=113.194..113.198 rows=3 loops=3)",
+        "                                                        Sort Key: ((c_2.embedding <=> '[...向量...]'::vector)), c_2.id",
+        "                                                        Sort Method: external merge  Disk: 2160kB",
+        "                                                        Buffers: shared hit=183208 read=43879, temp read=260 written=271",
+        "                                                        Worker 0:  Sort Method: quicksort  Memory: 25kB",
+        "                                                        Worker 1:  Sort Method: quicksort  Memory: 25kB",
+        "                                                        ->  Parallel Seq Scan on chunks c_2  (cost=0.00..10514.60 rows=20846 width=30) (actual time=0.017..103.585 rows=16667 loops=3)",
+        "                                                              Filter: ((embedding IS NOT NULL) AND (knowledge_base_id = 6))",
+        "                                                              Rows Removed by Filter: 1669",
+        "                                                              Buffers: shared hit=183127 read=43872",
+        "              ->  Index Scan using chunks_pkey on chunks c  (cost=0.29..8.31 rows=1 width=22) (actual time=0.019..0.019 rows=1 loops=20)",
+        "                    Index Cond: (id = COALESCE(v.id, c_1.id))",
+        "                    Buffers: shared hit=37 read=23",
+        "Planning:",
+        "  Buffers: shared hit=1",
+        "Planning Time: 0.576 ms",
+        "Execution Time: 1643.416 ms"
+      ]
+    }
+  },
+  "filtered_kbs": {
+    "5k": {
+      "off": {
+        "kb_id": 1,
+        "returned_counts": [
+          10,
+          10,
+          10,
+          10,
+          10
+        ],
+        "leaked_rows": 0,
+        "uses_hnsw": false,
+        "execution_ms": 29.564,
+        "scan_nodes": [
+          "->  Sort  (cost=1783.50..1795.92 rows=4969 width=12) (actual time=29.536..29.537 rows=10 loops=1)",
+          "->  Index Scan using ix_chunks_knowledge_base_id on chunks c  (cost=0.29..1676.12 rows=4969 width=12) (actual time=0.036..28.374 rows=5000 loops=1)"
+        ]
+      },
+      "relaxed_order": {
+        "kb_id": 1,
+        "returned_counts": [
+          10,
+          10,
+          10,
+          10,
+          10
+        ],
+        "leaked_rows": 0,
+        "uses_hnsw": false,
+        "execution_ms": 24.675,
+        "scan_nodes": [
+          "->  Sort  (cost=1783.50..1795.92 rows=4969 width=12) (actual time=24.651..24.653 rows=10 loops=1)",
+          "->  Index Scan using ix_chunks_knowledge_base_id on chunks c  (cost=0.29..1676.12 rows=4969 width=12) (actual time=0.038..23.805 rows=5000 loops=1)"
+        ]
+      }
+    },
+    "3rows": {
+      "off": {
+        "kb_id": 3,
+        "returned_counts": [
+          3,
+          3,
+          3,
+          3,
+          3
+        ],
+        "leaked_rows": 0,
+        "uses_hnsw": false,
+        "execution_ms": 0.032,
+        "scan_nodes": [
+          "->  Sort  (cost=8.91..8.92 rows=4 width=12) (actual time=0.021..0.022 rows=3 loops=1)",
+          "->  Index Scan using ix_chunks_knowledge_base_id on chunks c  (cost=0.29..8.87 rows=4 width=12) (actual time=0.011..0.019 rows=3 loops=1)"
+        ]
+      },
+      "relaxed_order": {
+        "kb_id": 3,
+        "returned_counts": [
+          3,
+          3,
+          3,
+          3,
+          3
+        ],
+        "leaked_rows": 0,
+        "uses_hnsw": false,
+        "execution_ms": 0.046,
+        "scan_nodes": [
+          "->  Sort  (cost=8.91..8.92 rows=4 width=12) (actual time=0.037..0.037 rows=3 loops=1)",
+          "->  Index Scan using ix_chunks_knowledge_base_id on chunks c  (cost=0.29..8.87 rows=4 width=12) (actual time=0.017..0.034 rows=3 loops=1)"
+        ]
+      }
+    }
+  }
+}
