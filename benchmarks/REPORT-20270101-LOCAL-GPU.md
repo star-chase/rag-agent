@@ -120,7 +120,26 @@
 | GPU FP16 `c30_tok512_nochar` | CUDA | FP16 | 0.9800 | 0.9531 | 0.9875 | 0.9653 | 275.76 / 357.12 | 291.44 | 56.2 s | 2169 MiB / 97% |
 
 - **同口径加速比**：`tok128` 相对本机 CPU **快 24.9x**（相对 GPU INT8 **快 38.9x**）；`tok512` 相对本机 CPU **快 28.0x**。
-- **质量增益**：`c25_tok256_nochar` 将 Recall@10 从 `0.9418` 提至 **`0.9541`（+1.23%）**、Hit@5/Hit@10 从 `0.990` 提至 **`0.995`**、nDCG@10 从 `0.9567` 提至 **`0.9655`**（`tok512` 达 **`0.9661`**），同时延迟仅 CPU 基线的 1/17。
+- **质量增益**：`c25_tok256_nochar` 将 Recall@10 从 `0.9418` 提至 **`0.9541`（+1.23 pp）**、Hit@5/Hit@10 从 `0.990` 提至 **`0.995`**、nDCG@10 从 `0.9567` 提至 **`0.9655`**（`tok512` 达 **`0.9661`**），同时延迟仅 CPU 基线的 1/17。
+
+### 4.2.1 独立 Holdout Seed 泛化验证（`seed=2027`，与 `seed=42` 查询零交集）
+
+为排除“在同一份 `seed=42` 测试集上调大候选池过拟合”的质疑，从 `C-MTEB/DuRetrieval` 排除 `seed=42` 全部 200 条查询后的剩余 1,800 条里，用 `seed=2027` 严格无交集抽取 200 条全新查询（`query_overlap_with_dev=0`，正例 1,035 条 + 干扰 3,965 条构成独立 5,000 段库 `duretrieval-5k-holdout-seed2027`），复测 GPU FP16 各配置（结果见 `gpu-rerank/rerank_holdout_seed2027_gpu_fp16.json`）：
+
+| 方案（`seed=2027` 独立 Holdout） | 候选召回上限 | Hit@1 | Recall@10 | MRR@10 | nDCG@10 | 纯精排 P50 / P95 (ms) | 总延迟 P50 (ms) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 纯向量（`top_k=10`） | — | 0.9450 | 0.9290 | 0.9656 | 0.9362 | — | 20.72 |
+| 纯关键词（`top_k=10`） | — | 0.7700 | 0.7203 | 0.8430 | 0.7219 | — | 4.98 |
+| 混合 RRF（`cand=15`，无精排） | 0.9405 | 0.9350 | 0.9065 | 0.9579 | 0.8978 | — | 20.17 |
+| GPU FP16 `c15_tok128_char384` | 0.9405 | 0.9700 | 0.9347 | 0.9768 | 0.9504 | **48.57 / 49.10** | 68.76 |
+| **GPU FP16 `c15_tok512_char384`（基线同口径）** | 0.9405 | **0.9750** | 0.9373 | **0.9825** | 0.9605 | **112.56 / 130.89** | 133.57 |
+| GPU FP16 `c15_tok512_nochar` | 0.9405 | 0.9750 | 0.9373 | 0.9825 | 0.9603 | 153.87 / 201.07 | 173.93 |
+| GPU FP16 `c20_tok512_nochar` | 0.9504 | 0.9750 | 0.9406 | 0.9812 | 0.9623 | 200.71 / 261.55 | 222.91 |
+| **GPU FP16 `c25_tok256_nochar`（甜点）** | **0.9574** | **0.9750** | **0.9443** | 0.9810 | **0.9647** | **168.84 / 187.47** | **193.84** |
+| GPU FP16 `c25_tok512_nochar` | 0.9574 | 0.9750 | 0.9443 | 0.9810 | 0.9645 | 248.74 / 321.87 | 271.54 |
+| GPU FP16 `c30_tok512_nochar` | 0.9635 | 0.9750 | **0.9453** | 0.9810 | **0.9651** | 283.19 / 374.21 | 311.58 |
+
+- **泛化结论**：在完全未见过的 200 条独立查询上，候选池从 15 扩至 25 依然带来稳定的正向收益——候选召回上限 `0.9405 → 0.9574`（+1.69 pp），`c25_tok256_nochar` 相比基线 `c15_tok512_char384` 将 **Recall@10 提升 +0.70 pp（`0.9373 → 0.9443`）**、**nDCG@10 提升 +0.42 pp（`0.9605 → 0.9647`）**，且比 `c25_tok512_nochar`（`0.9645`）延迟低 32%（P50 `168.84 ms` vs `248.74 ms`），确认为稳定的帕累托甜点；基线 `c15_tok512_char384`（`112.56 ms` / nDCG `0.9605`）和 `c15_tok128_char384`（`48.57 ms` / nDCG `0.9504`）在两套 seed 上延迟与精度均高度一致。
 
 ### 4.3 本地精排 HTTP 服务路径（`POST /internal/v1/rag/search`，每次 20 候选）
 
@@ -185,7 +204,7 @@ RERANK_LOCAL_MAX_CHARS=0
 | `content_tsv` 之后 50k / 同分核对 / 5k 召回 | `tsv-after/bench_cte_50k_tsv.json`、`tsv-after/tsv_tie_and_planning_check.json`、`tsv-after/rag_eval_public_tsv.json` |
 | HNSW 诊断 / 50k 压测 / 准确率 / 同数据核对 | `hnsw-diagnosis/hnsw_diagnosis.json`、`hnsw/bench_cte_50k_hnsw.json`、`hnsw/hnsw_50k_accuracy.json`、`hnsw/hnsw_eval_same_data.json`、`hnsw/rag_eval_public_hnsw.json` |
 | SSE 连接池预热前后 & `confirm` 幂等 | `backend-before/bench_sse_pool_rerun_before_warmup.json`、`ttft-before/diag_sse_ttft_before_oldpool.json`、`ttft-after/bench_sse_pool_after_warmup.json`、`ttft-after/diag_sse_ttft_after_warmup.json`、`ttft-after/bench_confirm_idempotency.json` |
-| 独立精排：本机 CPU vs GPU INT8 vs GPU FP16 | `cpu-rerank/rerank_tradeoff_local_cpu.json`、`gpu-rerank/rerank_tradeoff_gpu_int8_tok128.json`、`gpu-rerank/rerank_tradeoff_gpu_fp16.json` |
+| 独立精排：本机 CPU vs GPU INT8 vs GPU FP16 | `cpu-rerank/rerank_tradeoff_local_cpu.json`、`gpu-rerank/rerank_tradeoff_gpu_int8_tok128.json`、`gpu-rerank/rerank_tradeoff_gpu_fp16.json`、`gpu-rerank/rerank_holdout_seed2027_gpu_fp16.json` |
 | 本地精排 HTTP 服务：CPU vs GPU FP16 (`mc=1/2` & 提效) | `cpu-service/rerank_local_service_cpu.json`、`gpu-service/rerank_local_service_gpu_fp16.json`、`gpu-service/rerank_local_service_gpu_fp16_mc2.json`、`gpu-service/rerank_local_service_gpu_fp16_opt.json` |
 
 ### 6.2 口径与局限

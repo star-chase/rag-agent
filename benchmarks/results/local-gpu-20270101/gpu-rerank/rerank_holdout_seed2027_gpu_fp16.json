@@ -1,0 +1,534 @@
+{
+  "timestamp": "2027-01-01T18:31:29+0800",
+  "database": {
+    "name": "rag_agent_alembic_chk",
+    "kb_name": "duretrieval-5k-holdout-seed2027",
+    "kb_id": 3
+  },
+  "dataset": {
+    "name": "C-MTEB/DuRetrieval",
+    "qrels": "C-MTEB/DuRetrieval-qrels (dev)",
+    "top_k": 10,
+    "holdout_seed": 2027,
+    "excluded_dev_seed": 42,
+    "total_valid_queries_in_dev": 2000,
+    "disjoint_query_pool_size": 1800,
+    "num_queries": 200,
+    "query_overlap_with_dev": 0,
+    "num_positives": 1035,
+    "num_distractors": 3965,
+    "num_chunks": 5000,
+    "positive_passage_overlap_with_dev": 2
+  },
+  "hardware": {
+    "cpu_model": "13th Gen Intel(R) Core(TM) i9-13980HX",
+    "cpu_cores": 32,
+    "ram_gb": 15.4,
+    "gpu": {
+      "name": "NVIDIA GeForce RTX 4060 Laptop GPU",
+      "driver_version": "616.64",
+      "memory_total_mib": 8188
+    },
+    "python_version": "3.13.18",
+    "onnxruntime_version": "1.32.0",
+    "onnxruntime_package": "onnxruntime-gpu",
+    "fastembed_package": "fastembed-gpu",
+    "fastembed_version": "0.10.1",
+    "available_providers": [
+      "TensorrtExecutionProvider",
+      "CUDAExecutionProvider",
+      "CPUExecutionProvider"
+    ],
+    "git": {
+      "commit": "7683853",
+      "branch": "HEAD"
+    },
+    "timestamp_utc8": "2027-01-01T18:31:29+0800"
+  },
+  "embedding": {
+    "model": "BAAI/bge-small-zh-v1.5",
+    "active_providers": [
+      "CUDAExecutionProvider",
+      "CPUExecutionProvider"
+    ],
+    "encode_5k_s": 5.31
+  },
+  "reranker_load_s": 2.43,
+  "baselines": {
+    "vector_only": {
+      "metrics": {
+        "hit_at_1": 0.945,
+        "hit_at_5": 0.985,
+        "hit_at_10": 0.99,
+        "recall_at_1": 0.2582,
+        "recall_at_5": 0.8176,
+        "recall_at_10": 0.929,
+        "mrr_at_10": 0.9656,
+        "ndcg_at_10": 0.9362
+      },
+      "latency_ms": {
+        "p50": 20.72,
+        "p95": 24.61
+      }
+    },
+    "keyword_only": {
+      "metrics": {
+        "hit_at_1": 0.77,
+        "hit_at_5": 0.925,
+        "hit_at_10": 0.965,
+        "recall_at_1": 0.1974,
+        "recall_at_5": 0.6014,
+        "recall_at_10": 0.7203,
+        "mrr_at_10": 0.843,
+        "ndcg_at_10": 0.7219
+      },
+      "latency_ms": {
+        "p50": 4.98,
+        "p95": 9.77
+      }
+    },
+    "hybrid_rrf_by_cand_limit": {
+      "30": {
+        "metrics": {
+          "hit_at_1": 0.935,
+          "hit_at_5": 0.975,
+          "hit_at_10": 0.99,
+          "recall_at_1": 0.2487,
+          "recall_at_5": 0.7437,
+          "recall_at_10": 0.8964,
+          "mrr_at_10": 0.9537,
+          "ndcg_at_10": 0.8898
+        },
+        "candidate_recall": 0.9635,
+        "latency_ms": {
+          "p50": 23.97,
+          "p95": 35.86
+        }
+      },
+      "25": {
+        "metrics": {
+          "hit_at_1": 0.935,
+          "hit_at_5": 0.99,
+          "hit_at_10": 0.99,
+          "recall_at_1": 0.2487,
+          "recall_at_5": 0.749,
+          "recall_at_10": 0.8944,
+          "mrr_at_10": 0.9553,
+          "ndcg_at_10": 0.8894
+        },
+        "candidate_recall": 0.9574,
+        "latency_ms": {
+          "p50": 23.07,
+          "p95": 31.21
+        }
+      },
+      "20": {
+        "metrics": {
+          "hit_at_1": 0.935,
+          "hit_at_5": 0.99,
+          "hit_at_10": 0.99,
+          "recall_at_1": 0.2487,
+          "recall_at_5": 0.7553,
+          "recall_at_10": 0.9004,
+          "mrr_at_10": 0.9575,
+          "ndcg_at_10": 0.8939
+        },
+        "candidate_recall": 0.9504,
+        "latency_ms": {
+          "p50": 21.15,
+          "p95": 29.39
+        }
+      },
+      "15": {
+        "metrics": {
+          "hit_at_1": 0.935,
+          "hit_at_5": 0.99,
+          "hit_at_10": 0.99,
+          "recall_at_1": 0.2487,
+          "recall_at_5": 0.7588,
+          "recall_at_10": 0.9065,
+          "mrr_at_10": 0.9579,
+          "ndcg_at_10": 0.8978
+        },
+        "candidate_recall": 0.9405,
+        "latency_ms": {
+          "p50": 20.17,
+          "p95": 27.66
+        }
+      }
+    }
+  },
+  "configs": [
+    {
+      "name": "bge_m3_fp16_c15_tok128_char384",
+      "note": "FP16 极速档：候选 15、tok128、384 字符",
+      "model": "BAAI/bge-reranker-v2-m3-fp16",
+      "requested_providers": [
+        "CUDAExecutionProvider",
+        "CPUExecutionProvider"
+      ],
+      "active_providers": [
+        "CUDAExecutionProvider",
+        "CPUExecutionProvider"
+      ],
+      "cand_limit": 15,
+      "max_tokens": 128,
+      "tokenizer_truncation": {
+        "max_length": 128,
+        "stride": 0,
+        "strategy": "longest_first",
+        "direction": "right"
+      },
+      "char_trunc": 384,
+      "warmup_3q_s": 0.218,
+      "metrics": {
+        "hit_at_1": 0.97,
+        "hit_at_5": 0.985,
+        "hit_at_10": 0.99,
+        "recall_at_1": 0.2676,
+        "recall_at_5": 0.8317,
+        "recall_at_10": 0.9347,
+        "mrr_at_10": 0.9768,
+        "ndcg_at_10": 0.9504
+      },
+      "latency_ms": {
+        "ce_only_p50": 48.57,
+        "ce_only_p95": 49.1,
+        "ce_only_mean": 48.59,
+        "hybrid_p50": 20.17,
+        "hybrid_p95": 27.66,
+        "total_p50": 68.76,
+        "total_p95": 75.53
+      },
+      "ce_wall_s": 9.72,
+      "gpu_stats": {
+        "samples": 32,
+        "peak_memory_used_mib": 2169.0,
+        "mean_memory_used_mib": 2169.0,
+        "peak_utilization_gpu_pct": 97.0,
+        "mean_utilization_gpu_pct": 94.8,
+        "max_temperature_c": 79.0,
+        "mean_power_draw_w": 99.1,
+        "peak_power_draw_w": 104.2
+      }
+    },
+    {
+      "name": "bge_m3_fp16_c15_tok512_char384",
+      "note": "FP16 基线同口径：候选 15、tok512、384 字符",
+      "model": "BAAI/bge-reranker-v2-m3-fp16",
+      "requested_providers": [
+        "CUDAExecutionProvider",
+        "CPUExecutionProvider"
+      ],
+      "active_providers": [
+        "CUDAExecutionProvider",
+        "CPUExecutionProvider"
+      ],
+      "cand_limit": 15,
+      "max_tokens": 512,
+      "tokenizer_truncation": {
+        "max_length": 512,
+        "stride": 0,
+        "strategy": "longest_first",
+        "direction": "right"
+      },
+      "char_trunc": 384,
+      "warmup_3q_s": 0.336,
+      "metrics": {
+        "hit_at_1": 0.975,
+        "hit_at_5": 0.99,
+        "hit_at_10": 0.99,
+        "recall_at_1": 0.2734,
+        "recall_at_5": 0.8428,
+        "recall_at_10": 0.9373,
+        "mrr_at_10": 0.9825,
+        "ndcg_at_10": 0.9605
+      },
+      "latency_ms": {
+        "ce_only_p50": 112.56,
+        "ce_only_p95": 130.89,
+        "ce_only_mean": 112.63,
+        "hybrid_p50": 20.17,
+        "hybrid_p95": 27.66,
+        "total_p50": 133.57,
+        "total_p95": 156.0
+      },
+      "ce_wall_s": 22.53,
+      "gpu_stats": {
+        "samples": 73,
+        "peak_memory_used_mib": 2169.0,
+        "mean_memory_used_mib": 2169.0,
+        "peak_utilization_gpu_pct": 99.0,
+        "mean_utilization_gpu_pct": 97.5,
+        "max_temperature_c": 85.0,
+        "mean_power_draw_w": 100.6,
+        "peak_power_draw_w": 105.7
+      }
+    },
+    {
+      "name": "bge_m3_fp16_c15_tok512_nochar",
+      "note": "FP16：候选 15、tok512、不截断字符",
+      "model": "BAAI/bge-reranker-v2-m3-fp16",
+      "requested_providers": [
+        "CUDAExecutionProvider",
+        "CPUExecutionProvider"
+      ],
+      "active_providers": [
+        "CUDAExecutionProvider",
+        "CPUExecutionProvider"
+      ],
+      "cand_limit": 15,
+      "max_tokens": 512,
+      "tokenizer_truncation": {
+        "max_length": 512,
+        "stride": 0,
+        "strategy": "longest_first",
+        "direction": "right"
+      },
+      "char_trunc": null,
+      "warmup_3q_s": 0.476,
+      "metrics": {
+        "hit_at_1": 0.975,
+        "hit_at_5": 0.99,
+        "hit_at_10": 0.99,
+        "recall_at_1": 0.2734,
+        "recall_at_5": 0.8428,
+        "recall_at_10": 0.9373,
+        "mrr_at_10": 0.9825,
+        "ndcg_at_10": 0.9603
+      },
+      "latency_ms": {
+        "ce_only_p50": 153.87,
+        "ce_only_p95": 201.07,
+        "ce_only_mean": 156.99,
+        "hybrid_p50": 20.17,
+        "hybrid_p95": 27.66,
+        "total_p50": 173.93,
+        "total_p95": 229.87
+      },
+      "ce_wall_s": 31.4,
+      "gpu_stats": {
+        "samples": 102,
+        "peak_memory_used_mib": 2169.0,
+        "mean_memory_used_mib": 2169.0,
+        "peak_utilization_gpu_pct": 98.0,
+        "mean_utilization_gpu_pct": 97.1,
+        "max_temperature_c": 86.0,
+        "mean_power_draw_w": 96.3,
+        "peak_power_draw_w": 105.0
+      }
+    },
+    {
+      "name": "bge_m3_fp16_c20_tok512_nochar",
+      "note": "FP16：候选 20、tok512、不截断字符",
+      "model": "BAAI/bge-reranker-v2-m3-fp16",
+      "requested_providers": [
+        "CUDAExecutionProvider",
+        "CPUExecutionProvider"
+      ],
+      "active_providers": [
+        "CUDAExecutionProvider",
+        "CPUExecutionProvider"
+      ],
+      "cand_limit": 20,
+      "max_tokens": 512,
+      "tokenizer_truncation": {
+        "max_length": 512,
+        "stride": 0,
+        "strategy": "longest_first",
+        "direction": "right"
+      },
+      "char_trunc": null,
+      "warmup_3q_s": 0.655,
+      "metrics": {
+        "hit_at_1": 0.975,
+        "hit_at_5": 0.99,
+        "hit_at_10": 0.99,
+        "recall_at_1": 0.2734,
+        "recall_at_5": 0.8438,
+        "recall_at_10": 0.9406,
+        "mrr_at_10": 0.9812,
+        "ndcg_at_10": 0.9623
+      },
+      "latency_ms": {
+        "ce_only_p50": 200.71,
+        "ce_only_p95": 261.55,
+        "ce_only_mean": 203.02,
+        "hybrid_p50": 21.15,
+        "hybrid_p95": 29.39,
+        "total_p50": 222.91,
+        "total_p95": 285.95
+      },
+      "ce_wall_s": 40.61,
+      "gpu_stats": {
+        "samples": 130,
+        "peak_memory_used_mib": 2169.0,
+        "mean_memory_used_mib": 2169.0,
+        "peak_utilization_gpu_pct": 99.0,
+        "mean_utilization_gpu_pct": 97.6,
+        "max_temperature_c": 87.0,
+        "mean_power_draw_w": 95.3,
+        "peak_power_draw_w": 102.2
+      }
+    },
+    {
+      "name": "bge_m3_fp16_c25_tok256_nochar",
+      "note": "FP16 甜点：候选 25、tok256、不截断字符",
+      "model": "BAAI/bge-reranker-v2-m3-fp16",
+      "requested_providers": [
+        "CUDAExecutionProvider",
+        "CPUExecutionProvider"
+      ],
+      "active_providers": [
+        "CUDAExecutionProvider",
+        "CPUExecutionProvider"
+      ],
+      "cand_limit": 25,
+      "max_tokens": 256,
+      "tokenizer_truncation": {
+        "max_length": 256,
+        "stride": 0,
+        "strategy": "longest_first",
+        "direction": "right"
+      },
+      "char_trunc": null,
+      "warmup_3q_s": 0.502,
+      "metrics": {
+        "hit_at_1": 0.975,
+        "hit_at_5": 0.99,
+        "hit_at_10": 0.99,
+        "recall_at_1": 0.2734,
+        "recall_at_5": 0.8463,
+        "recall_at_10": 0.9443,
+        "mrr_at_10": 0.981,
+        "ndcg_at_10": 0.9647
+      },
+      "latency_ms": {
+        "ce_only_p50": 168.84,
+        "ce_only_p95": 187.47,
+        "ce_only_mean": 168.74,
+        "hybrid_p50": 23.07,
+        "hybrid_p95": 31.21,
+        "total_p50": 193.84,
+        "total_p95": 214.66
+      },
+      "ce_wall_s": 33.75,
+      "gpu_stats": {
+        "samples": 109,
+        "peak_memory_used_mib": 2169.0,
+        "mean_memory_used_mib": 2169.0,
+        "peak_utilization_gpu_pct": 98.0,
+        "mean_utilization_gpu_pct": 97.2,
+        "max_temperature_c": 87.0,
+        "mean_power_draw_w": 92.6,
+        "peak_power_draw_w": 104.5
+      }
+    },
+    {
+      "name": "bge_m3_fp16_c25_tok512_nochar",
+      "note": "FP16 高精度：候选 25、tok512、不截断字符",
+      "model": "BAAI/bge-reranker-v2-m3-fp16",
+      "requested_providers": [
+        "CUDAExecutionProvider",
+        "CPUExecutionProvider"
+      ],
+      "active_providers": [
+        "CUDAExecutionProvider",
+        "CPUExecutionProvider"
+      ],
+      "cand_limit": 25,
+      "max_tokens": 512,
+      "tokenizer_truncation": {
+        "max_length": 512,
+        "stride": 0,
+        "strategy": "longest_first",
+        "direction": "right"
+      },
+      "char_trunc": null,
+      "warmup_3q_s": 0.8,
+      "metrics": {
+        "hit_at_1": 0.975,
+        "hit_at_5": 0.99,
+        "hit_at_10": 0.99,
+        "recall_at_1": 0.2734,
+        "recall_at_5": 0.8463,
+        "recall_at_10": 0.9443,
+        "mrr_at_10": 0.981,
+        "ndcg_at_10": 0.9645
+      },
+      "latency_ms": {
+        "ce_only_p50": 248.74,
+        "ce_only_p95": 321.87,
+        "ce_only_mean": 247.83,
+        "hybrid_p50": 23.07,
+        "hybrid_p95": 31.21,
+        "total_p50": 271.54,
+        "total_p95": 348.04
+      },
+      "ce_wall_s": 49.57,
+      "gpu_stats": {
+        "samples": 161,
+        "peak_memory_used_mib": 2169.0,
+        "mean_memory_used_mib": 2169.0,
+        "peak_utilization_gpu_pct": 99.0,
+        "mean_utilization_gpu_pct": 97.8,
+        "max_temperature_c": 87.0,
+        "mean_power_draw_w": 93.7,
+        "peak_power_draw_w": 103.2
+      }
+    },
+    {
+      "name": "bge_m3_fp16_c30_tok512_nochar",
+      "note": "FP16：候选 30、tok512、不截断字符",
+      "model": "BAAI/bge-reranker-v2-m3-fp16",
+      "requested_providers": [
+        "CUDAExecutionProvider",
+        "CPUExecutionProvider"
+      ],
+      "active_providers": [
+        "CUDAExecutionProvider",
+        "CPUExecutionProvider"
+      ],
+      "cand_limit": 30,
+      "max_tokens": 512,
+      "tokenizer_truncation": {
+        "max_length": 512,
+        "stride": 0,
+        "strategy": "longest_first",
+        "direction": "right"
+      },
+      "char_trunc": null,
+      "warmup_3q_s": 0.952,
+      "metrics": {
+        "hit_at_1": 0.975,
+        "hit_at_5": 0.99,
+        "hit_at_10": 0.99,
+        "recall_at_1": 0.2734,
+        "recall_at_5": 0.8465,
+        "recall_at_10": 0.9453,
+        "mrr_at_10": 0.981,
+        "ndcg_at_10": 0.9651
+      },
+      "latency_ms": {
+        "ce_only_p50": 283.19,
+        "ce_only_p95": 374.21,
+        "ce_only_mean": 291.23,
+        "hybrid_p50": 23.97,
+        "hybrid_p95": 35.86,
+        "total_p50": 311.58,
+        "total_p95": 400.07
+      },
+      "ce_wall_s": 58.25,
+      "gpu_stats": {
+        "samples": 189,
+        "peak_memory_used_mib": 2169.0,
+        "mean_memory_used_mib": 2169.0,
+        "peak_utilization_gpu_pct": 99.0,
+        "mean_utilization_gpu_pct": 97.9,
+        "max_temperature_c": 87.0,
+        "mean_power_draw_w": 92.5,
+        "peak_power_draw_w": 105.6
+      }
+    }
+  ]
+}
