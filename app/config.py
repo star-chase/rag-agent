@@ -78,6 +78,19 @@ class Settings(BaseSettings):
     rerank_api_key: str = ""
     rerank_model: str = "BAAI/bge-reranker-v2-m3"
     rerank_timeout_seconds: float = 10.0
+    # cross_encoder 提供方：remote=调用 /v1/rerank API（原有行为，默认）；local=进程内 fastembed ONNX 精排。
+    # 默认 remote，保证已有部署和测试在升级后行为不变；要用本地模型需显式设置 RERANK_PROVIDER=local。
+    rerank_provider: str = "remote"  # remote | local
+    rerank_local_model: str = "BAAI/bge-reranker-v2-m3-int8"
+    # 本地精排 token 截断长度（query+document），通过 tokenizer.enable_truncation 生效；<=0 表示不额外截断（模型默认 8192）
+    rerank_max_tokens: int = 128
+    # 与第七节评测口径一致：送入模型前按字符截断文档；<=0 表示不截断
+    rerank_local_max_chars: int = 384
+    rerank_threads: int = 8
+    # 同时进行的本地推理上限，防止并发推理导致内存暴涨
+    rerank_local_max_concurrency: int = 1
+    # 启动时预热本地精排模型（仅 rerank_mode=cross_encoder 且 provider=local 时）
+    rerank_local_warmup: bool = True
     # pgvector 0.8+ 过滤检索防召回退化（relaxed_order | strict_order | off）
     pgvector_iterative_scan: str = "relaxed_order"
     # 真实 embedding 下，余弦相似度低于该值的候选在调用模型前丢弃。0 表示不启用。

@@ -22,6 +22,16 @@ async def lifespan(app: FastAPI):
     if settings.db_warm_jieba_on_startup and os.environ.get("TESTING") != "1":
         warmed = await warm_jieba_pool()
         logger.info("pg_jieba pool warmup: {} connections", warmed)
+    if (
+        settings.rerank_local_warmup
+        and settings.rerank_mode == "cross_encoder"
+        and settings.rerank_provider == "local"
+        and os.environ.get("TESTING") != "1"
+    ):
+        from app.services import local_reranker
+
+        ok = await local_reranker.warmup()
+        logger.info("local reranker warmup: {}", "ok" if ok else "failed (fail-soft to RRF)")
     yield
     # 关闭：释放资源
     await close_redis()
