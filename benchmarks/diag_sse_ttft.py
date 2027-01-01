@@ -30,7 +30,7 @@ PYSPY = "--pyspy" in sys.argv
 CONCS = [int(x) for x in sys.argv[sys.argv.index("--concs") + 1].split(",")] if "--concs" in sys.argv else [1, 10, 50]
 LOG_DIR = ROOT / "benchmarks" / "results" / "logs"
 OUT = ROOT / "benchmarks" / "results" / f"diag_sse_ttft_{LABEL}.json"
-PYSPY_BIN = "/workspace/repos-venv/rag/bin/py-spy"
+PYSPY_BIN = str(Path(sys.executable).parent / "py-spy")
 
 
 def start_services():

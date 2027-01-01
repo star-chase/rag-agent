@@ -41,19 +41,35 @@ class _FakeTokenizer:
         self.truncation = {"max_length": n}
 
 
+class _FakeSession:
+    def __init__(self, providers=None):
+        self._providers = list(providers) if providers is not None else ["CPUExecutionProvider"]
+
+    def get_providers(self):
+        return list(self._providers)
+
+
 class _FakeInner:
-    def __init__(self):
+    def __init__(self, providers=None):
         self.tokenizer = _FakeTokenizer()
+        self.model = _FakeSession(providers=providers)
 
 
 class FakeCE:
     instances = 0
+    force_session_providers = None
 
-    def __init__(self, model_name, threads=None):
+    def __init__(self, model_name, threads=None, providers=None):
         FakeCE.instances += 1
         self.model_name = model_name
         self.threads = threads
-        self.model = _FakeInner()
+        self.providers = providers
+        sess_providers = (
+            FakeCE.force_session_providers
+            if FakeCE.force_session_providers is not None
+            else (providers or ["CPUExecutionProvider"])
+        )
+        self.model = _FakeInner(providers=sess_providers)
         self.seen_docs = []
 
     def rerank(self, query, docs):
@@ -68,10 +84,13 @@ def fake_ce(monkeypatch):
     import fastembed.rerank.cross_encoder as ce_mod
 
     FakeCE.instances = 0
+    FakeCE.force_session_providers = None
     monkeypatch.setattr(ce_mod, "TextCrossEncoder", FakeCE)
     local_reranker.reset_for_tests()
     monkeypatch.setattr(settings, "rerank_mode", "cross_encoder")
+    monkeypatch.setattr(settings, "rerank_local_providers", "")
     yield
+    FakeCE.force_session_providers = None
     local_reranker.reset_for_tests()
 
 
@@ -195,3 +214,40 @@ async def test_local_concurrency_limited_by_semaphore(monkeypatch, fake_ce):
     monkeypatch.setattr(FakeCE, "rerank", track)
     await asyncio.gather(*[local_reranker.local_cross_encoder_score_batch("q", ["a"]) for _ in range(4)])
     assert peak == 1
+
+
+async def test_local_explicit_providers_and_cache_reload(monkeypatch, fake_ce):
+    monkeypatch.setattr(settings, "rerank_provider", "local")
+    monkeypatch.setattr(settings, "rerank_local_providers", "CUDAExecutionProvider, CPUExecutionProvider")
+    await local_reranker.local_cross_encoder_score_batch("q", ["a", "b"])
+    assert FakeCE.instances == 1
+    assert local_reranker._model.providers == ["CUDAExecutionProvider", "CPUExecutionProvider"]
+    assert local_reranker.get_active_providers() == ["CUDAExecutionProvider", "CPUExecutionProvider"]
+    info = local_reranker.get_runtime_info()
+    assert info["requested_providers"] == ["CUDAExecutionProvider", "CPUExecutionProvider"]
+    assert info["active_providers"] == ["CUDAExecutionProvider", "CPUExecutionProvider"]
+
+    # 切换 provider 后缓存 key 变化，重新加载模型
+    monkeypatch.setattr(settings, "rerank_local_providers", "CPUExecutionProvider")
+    await local_reranker.local_cross_encoder_score_batch("q", ["a", "b"])
+    assert FakeCE.instances == 2
+    assert local_reranker._model.providers == ["CPUExecutionProvider"]
+    assert local_reranker.get_active_providers() == ["CPUExecutionProvider"]
+
+
+async def test_local_cuda_fallback_recorded_in_active_providers(monkeypatch, fake_ce):
+    monkeypatch.setattr(settings, "rerank_provider", "local")
+    monkeypatch.setattr(settings, "rerank_local_providers", "CUDAExecutionProvider,CPUExecutionProvider")
+    FakeCE.force_session_providers = ["CPUExecutionProvider"]
+    await local_reranker.local_cross_encoder_score_batch("q", ["a"])
+    assert local_reranker.get_active_providers() == ["CPUExecutionProvider"]
+
+
+def test_parse_providers_handles_empty_and_whitespace():
+    assert local_reranker.parse_providers("") is None
+    assert local_reranker.parse_providers(" , ") is None
+    assert local_reranker.parse_providers(" CUDAExecutionProvider , CPUExecutionProvider ") == (
+        "CUDAExecutionProvider",
+        "CPUExecutionProvider",
+    )
+

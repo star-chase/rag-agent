@@ -1,13 +1,12 @@
 """FastAPI 应用入口。"""
 import os
 from contextlib import asynccontextmanager
-
-from loguru import logger
 from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
+from loguru import logger
 
 from app.api.routes import auth, conversations, documents, health, internal, knowledge_bases, mcp_http
 from app.config import settings
@@ -31,7 +30,11 @@ async def lifespan(app: FastAPI):
         from app.services import local_reranker
 
         ok = await local_reranker.warmup()
-        logger.info("local reranker warmup: {}", "ok" if ok else "failed (fail-soft to RRF)")
+        logger.info(
+            "local reranker warmup: {} active_providers={}",
+            "ok" if ok else "failed (fail-soft to RRF)",
+            local_reranker.get_active_providers(),
+        )
     yield
     # 关闭：释放资源
     await close_redis()

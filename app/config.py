@@ -82,6 +82,9 @@ class Settings(BaseSettings):
     # 默认 remote，保证已有部署和测试在升级后行为不变；要用本地模型需显式设置 RERANK_PROVIDER=local。
     rerank_provider: str = "remote"  # remote | local
     rerank_local_model: str = "BAAI/bge-reranker-v2-m3-int8"
+    # ONNX Runtime Execution Providers，逗号分隔（如 CPUExecutionProvider 或 CUDAExecutionProvider,CPUExecutionProvider）；
+    # 留空由 fastembed 自动选择。
+    rerank_local_providers: str = ""
     # 本地精排 token 截断长度（query+document），通过 tokenizer.enable_truncation 生效；<=0 表示不额外截断（模型默认 8192）
     rerank_max_tokens: int = 128
     # 与第七节评测口径一致：送入模型前按字符截断文档；<=0 表示不截断
