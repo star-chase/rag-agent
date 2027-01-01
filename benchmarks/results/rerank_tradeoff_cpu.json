@@ -1,0 +1,561 @@
+{
+  "database": {
+    "name": "rag_agent_bench",
+    "kb_id": 1,
+    "chunks": 5000,
+    "pid_set_matches_seed42_selection": true,
+    "note": "只读复用已有 duretrieval-5k，未删除重建"
+  },
+  "dataset": {
+    "name": "C-MTEB/DuRetrieval",
+    "qrels": "C-MTEB/DuRetrieval-qrels (dev)",
+    "seed": 42,
+    "num_queries": 200,
+    "top_k": 10
+  },
+  "hardware": {
+    "cpu_model": "Intel(R) Xeon(R) Processor",
+    "cpu_cores": 8,
+    "gpu": null
+  },
+  "baseline_definition": "本次重测基线 = run1 中 baseline_c15_t8_char384（候选 15、8 线程、送入前截断 384 字符、batch 64）",
+  "earlier_partial_baseline_0927": {
+    "ce_only_p50": 1433.9,
+    "ce_only_p95": 4060.14,
+    "ce_only_mean": 1978.4,
+    "hybrid_p50": 20.3,
+    "hybrid_p95": 25.71,
+    "total_p50": 1454.58,
+    "total_p95": 4078.75
+  },
+  "run1_hybrid": {
+    "kb_line": "[KB] db=rag_agent_bench kb_id=1 chunks=5000 pid_set_matches_seed42_selection=True",
+    "hybrid_lines": [
+      "[Hybrid lim=15] {'hit_at_1': 0.925, 'hit_at_5': 0.98, 'hit_at_10': 0.99, 'recall_at_1': 0.2794, 'recall_at_5': 0.7705, 'recall_at_10': 0.9154, 'mrr_at_10': 0.9502, 'ndcg_at_10': 0.8967} p50=28.06 p95=39.5 n_cands=[15, 15, 15, 15, 15]",
+      "[Hybrid lim=10] {'hit_at_1': 0.925, 'hit_at_5': 0.985, 'hit_at_10': 0.99, 'recall_at_1': 0.2798, 'recall_at_5': 0.779, 'recall_at_10': 0.9211, 'mrr_at_10': 0.9512, 'ndcg_at_10': 0.9005} p50=20.69 p95=26.92 n_cands=[10, 10, 10, 10, 10]",
+      "[Hybrid lim=8] {'hit_at_1': 0.93, 'hit_at_5': 0.985, 'hit_at_10': 0.99, 'recall_at_1': 0.2848, 'recall_at_5': 0.7794, 'recall_at_10': 0.889, 'mrr_at_10': 0.9528, 'ndcg_at_10': 0.8823} p50=24.42 p95=31.19 n_cands=[8, 8, 8, 8, 8]",
+      "[Hybrid lim=5] {'hit_at_1': 0.935, 'hit_at_5': 0.985, 'hit_at_10': 0.985, 'recall_at_1': 0.2856, 'recall_at_5': 0.7788, 'recall_at_10': 0.7788, 'mrr_at_10': 0.956, 'ndcg_at_10': 0.8167} p50=20.92 p95=33.2 n_cands=[5, 5, 5, 5, 5]"
+    ],
+    "candidate_recall_line": "[Candidate recall] {15: 0.9457, 10: 0.9211, 8: 0.889, 5: 0.7788}"
+  },
+  "configs": [
+    {
+      "name": "baseline_c15_t8_char384",
+      "source": "benchmarks/results/logs/rerank_tradeoff_run1_oom.log（进程在写 JSON 前被 OOM 杀死，逐查询明细丢失，仅保留日志汇总行）",
+      "metrics": {
+        "ndcg_at_10": 0.9532,
+        "mrr_at_10": 0.9825,
+        "hit_at_1": 0.975,
+        "recall_at_10": 0.939
+      },
+      "latency_ms": {
+        "ce_only_p50": 1400.95,
+        "ce_only_p95": 4098.52,
+        "total_p50": 1428.01,
+        "total_p95": 4131.79
+      },
+      "ce_wall_s": 386.4,
+      "run": "run1 09:27 全量扫描（OOM 前，日志汇总）",
+      "ndcg_drop_vs_baseline": 0.0,
+      "ce_p50_reduction_pct_vs_baseline": 0.0,
+      "total_p50_reduction_pct_vs_baseline": 0.0
+    },
+    {
+      "name": "c10_t8_char384",
+      "source": "benchmarks/results/logs/rerank_tradeoff_run1_oom.log（进程在写 JSON 前被 OOM 杀死，逐查询明细丢失，仅保留日志汇总行）",
+      "metrics": {
+        "ndcg_at_10": 0.9421,
+        "mrr_at_10": 0.9825,
+        "hit_at_1": 0.975,
+        "recall_at_10": 0.9211
+      },
+      "latency_ms": {
+        "ce_only_p50": 1034.04,
+        "ce_only_p95": 3039.38,
+        "total_p50": 1055.98,
+        "total_p95": 3060.75
+      },
+      "ce_wall_s": 289.5,
+      "run": "run1 09:27 全量扫描（OOM 前，日志汇总）",
+      "ndcg_drop_vs_baseline": 0.0111,
+      "ce_p50_reduction_pct_vs_baseline": 26.2,
+      "total_p50_reduction_pct_vs_baseline": 26.1
+    },
+    {
+      "name": "c8_t8_char384",
+      "source": "benchmarks/results/logs/rerank_tradeoff_run1_oom.log（进程在写 JSON 前被 OOM 杀死，逐查询明细丢失，仅保留日志汇总行）",
+      "metrics": {
+        "ndcg_at_10": 0.9217,
+        "mrr_at_10": 0.9875,
+        "hit_at_1": 0.985,
+        "recall_at_10": 0.889
+      },
+      "latency_ms": {
+        "ce_only_p50": 823.25,
+        "ce_only_p95": 2557.88,
+        "total_p50": 849.5,
+        "total_p95": 2584.96
+      },
+      "ce_wall_s": 226.6,
+      "run": "run1 09:27 全量扫描（OOM 前，日志汇总）",
+      "ndcg_drop_vs_baseline": 0.0315,
+      "ce_p50_reduction_pct_vs_baseline": 41.2,
+      "total_p50_reduction_pct_vs_baseline": 40.5
+    },
+    {
+      "name": "c5_t8_char384",
+      "source": "benchmarks/results/logs/rerank_tradeoff_run1_oom.log（进程在写 JSON 前被 OOM 杀死，逐查询明细丢失，仅保留日志汇总行）",
+      "metrics": {
+        "ndcg_at_10": 0.8397,
+        "mrr_at_10": 0.9775,
+        "hit_at_1": 0.97,
+        "recall_at_10": 0.7788
+      },
+      "latency_ms": {
+        "ce_only_p50": 496.17,
+        "ce_only_p95": 678.92,
+        "total_p50": 520.03,
+        "total_p95": 701.7
+      },
+      "ce_wall_s": 102.7,
+      "run": "run1 09:27 全量扫描（OOM 前，日志汇总）",
+      "ndcg_drop_vs_baseline": 0.1135,
+      "ce_p50_reduction_pct_vs_baseline": 64.6,
+      "total_p50_reduction_pct_vs_baseline": 63.6
+    },
+    {
+      "name": "c15_t8_tok512_char384",
+      "source": "benchmarks/results/logs/rerank_tradeoff_run1_oom.log（进程在写 JSON 前被 OOM 杀死，逐查询明细丢失，仅保留日志汇总行）",
+      "metrics": {
+        "ndcg_at_10": 0.9532,
+        "mrr_at_10": 0.9825,
+        "hit_at_1": 0.975,
+        "recall_at_10": 0.939
+      },
+      "latency_ms": {
+        "ce_only_p50": 1392.07,
+        "ce_only_p95": 4326.38,
+        "total_p50": 1422.51,
+        "total_p95": 4351.41
+      },
+      "ce_wall_s": 402.2,
+      "run": "run1 09:27 全量扫描（OOM 前，日志汇总）",
+      "ndcg_drop_vs_baseline": 0.0,
+      "ce_p50_reduction_pct_vs_baseline": 0.6,
+      "total_p50_reduction_pct_vs_baseline": 0.4
+    },
+    {
+      "name": "c15_t8_tok256_char384",
+      "source": "benchmarks/results/logs/rerank_tradeoff_run1_oom.log（进程在写 JSON 前被 OOM 杀死，逐查询明细丢失，仅保留日志汇总行）",
+      "metrics": {
+        "ndcg_at_10": 0.9523,
+        "mrr_at_10": 0.98,
+        "hit_at_1": 0.97,
+        "recall_at_10": 0.939
+      },
+      "latency_ms": {
+        "ce_only_p50": 1162.54,
+        "ce_only_p95": 3578.44,
+        "total_p50": 1196.09,
+        "total_p95": 3606.0
+      },
+      "ce_wall_s": 317.3,
+      "run": "run1 09:27 全量扫描（OOM 前，日志汇总）",
+      "ndcg_drop_vs_baseline": 0.0009,
+      "ce_p50_reduction_pct_vs_baseline": 17.0,
+      "total_p50_reduction_pct_vs_baseline": 16.2
+    },
+    {
+      "name": "c15_t8_tok128_char384",
+      "source": "benchmarks/results/logs/rerank_tradeoff_run1_oom.log（进程在写 JSON 前被 OOM 杀死，逐查询明细丢失，仅保留日志汇总行）",
+      "metrics": {
+        "ndcg_at_10": 0.9463,
+        "mrr_at_10": 0.9817,
+        "hit_at_1": 0.975,
+        "recall_at_10": 0.9356
+      },
+      "latency_ms": {
+        "ce_only_p50": 597.93,
+        "ce_only_p95": 1868.78,
+        "total_p50": 626.11,
+        "total_p95": 1890.85
+      },
+      "ce_wall_s": 161.6,
+      "run": "run1 09:27 全量扫描（OOM 前，日志汇总）",
+      "ndcg_drop_vs_baseline": 0.0069,
+      "ce_p50_reduction_pct_vs_baseline": 57.3,
+      "total_p50_reduction_pct_vs_baseline": 56.2
+    },
+    {
+      "name": "c15_t8_tok512_nochar",
+      "source": "benchmarks/results/logs/rerank_tradeoff_run1_oom.log（进程在写 JSON 前被 OOM 杀死，逐查询明细丢失，仅保留日志汇总行）",
+      "metrics": {
+        "ndcg_at_10": 0.9541,
+        "mrr_at_10": 0.9825,
+        "hit_at_1": 0.975,
+        "recall_at_10": 0.9397
+      },
+      "latency_ms": {
+        "ce_only_p50": 1897.4,
+        "ce_only_p95": 5779.44,
+        "total_p50": 1930.6,
+        "total_p95": 5806.92
+      },
+      "ce_wall_s": 516.4,
+      "run": "run1 09:27 全量扫描（OOM 前，日志汇总）",
+      "ndcg_drop_vs_baseline": -0.0009,
+      "ce_p50_reduction_pct_vs_baseline": -35.4,
+      "total_p50_reduction_pct_vs_baseline": -35.2
+    },
+    {
+      "name": "c15_t8_char256",
+      "note": "送入前按字符截断 256（基线为 384 字符）",
+      "model": "BAAI/bge-reranker-v2-m3-int8",
+      "cand_limit": 15,
+      "onnx_threads": 8,
+      "max_tokens": null,
+      "tokenizer_truncation": {
+        "max_length": 8192,
+        "stride": 0,
+        "strategy": "longest_first",
+        "direction": "right"
+      },
+      "char_trunc": 256,
+      "batch_size": 64,
+      "model_load_s": 2.24,
+      "metrics": {
+        "hit_at_1": 0.97,
+        "hit_at_5": 0.99,
+        "hit_at_10": 0.99,
+        "recall_at_1": 0.3131,
+        "recall_at_5": 0.8433,
+        "recall_at_10": 0.9396,
+        "mrr_at_10": 0.98,
+        "ndcg_at_10": 0.9511
+      },
+      "latency_ms": {
+        "ce_only_p50": 1074.87,
+        "ce_only_p95": 3130.43,
+        "ce_only_mean": 1393.88,
+        "hybrid_p50": 22.15,
+        "hybrid_p95": 28.66,
+        "total_p50": 1098.38,
+        "total_p95": 3150.74
+      },
+      "ce_wall_s": 278.78,
+      "source": "benchmarks/results/rerank_tradeoff_ckpt_c15_t8_char256.json",
+      "run": "补跑（每个配置独立进程）",
+      "ndcg_drop_vs_baseline": 0.0021,
+      "ce_p50_reduction_pct_vs_baseline": 23.3,
+      "total_p50_reduction_pct_vs_baseline": 23.1
+    },
+    {
+      "name": "c10_t8_tok128_char384",
+      "note": "组合：候选 10 + token 截断 128",
+      "model": "BAAI/bge-reranker-v2-m3-int8",
+      "cand_limit": 10,
+      "onnx_threads": 8,
+      "max_tokens": 128,
+      "tokenizer_truncation": {
+        "max_length": 128,
+        "stride": 0,
+        "strategy": "longest_first",
+        "direction": "right"
+      },
+      "char_trunc": 384,
+      "batch_size": 64,
+      "model_load_s": 2.07,
+      "metrics": {
+        "hit_at_1": 0.975,
+        "hit_at_5": 0.99,
+        "hit_at_10": 0.99,
+        "recall_at_1": 0.3119,
+        "recall_at_5": 0.8395,
+        "recall_at_10": 0.9211,
+        "mrr_at_10": 0.9817,
+        "ndcg_at_10": 0.9366
+      },
+      "latency_ms": {
+        "ce_only_p50": 422.92,
+        "ce_only_p95": 1347.39,
+        "ce_only_mean": 729.96,
+        "hybrid_p50": 19.1,
+        "hybrid_p95": 24.16,
+        "total_p50": 441.91,
+        "total_p95": 1366.23
+      },
+      "ce_wall_s": 146.0,
+      "source": "benchmarks/results/rerank_tradeoff_ckpt_c10_t8_tok128_char384.json",
+      "run": "补跑（每个配置独立进程）",
+      "ndcg_drop_vs_baseline": 0.0166,
+      "ce_p50_reduction_pct_vs_baseline": 69.8,
+      "total_p50_reduction_pct_vs_baseline": 69.1
+    },
+    {
+      "name": "c15_t8_char384_bs1",
+      "note": "逐条打分 batch_size=1（对照：默认 batch 64 已一次送入全部候选）",
+      "model": "BAAI/bge-reranker-v2-m3-int8",
+      "cand_limit": 15,
+      "onnx_threads": 8,
+      "max_tokens": null,
+      "tokenizer_truncation": {
+        "max_length": 8192,
+        "stride": 0,
+        "strategy": "longest_first",
+        "direction": "right"
+      },
+      "char_trunc": 384,
+      "batch_size": 1,
+      "model_load_s": 2.83,
+      "metrics": {
+        "hit_at_1": 0.98,
+        "hit_at_5": 0.99,
+        "hit_at_10": 0.99,
+        "recall_at_1": 0.3194,
+        "recall_at_5": 0.8469,
+        "recall_at_10": 0.939,
+        "mrr_at_10": 0.985,
+        "ndcg_at_10": 0.9552
+      },
+      "latency_ms": {
+        "ce_only_p50": 1549.92,
+        "ce_only_p95": 4556.66,
+        "ce_only_mean": 2062.72,
+        "hybrid_p50": 20.02,
+        "hybrid_p95": 26.25,
+        "total_p50": 1577.76,
+        "total_p95": 4576.15
+      },
+      "ce_wall_s": 412.55,
+      "source": "benchmarks/results/rerank_tradeoff_ckpt_c15_t8_char384_bs1.json",
+      "run": "补跑（每个配置独立进程）",
+      "ndcg_drop_vs_baseline": -0.002,
+      "ce_p50_reduction_pct_vs_baseline": -10.6,
+      "total_p50_reduction_pct_vs_baseline": -10.5
+    },
+    {
+      "name": "c15_t4_char384",
+      "note": "onnxruntime 线程 4",
+      "model": "BAAI/bge-reranker-v2-m3-int8",
+      "cand_limit": 15,
+      "onnx_threads": 4,
+      "max_tokens": null,
+      "tokenizer_truncation": {
+        "max_length": 8192,
+        "stride": 0,
+        "strategy": "longest_first",
+        "direction": "right"
+      },
+      "char_trunc": 384,
+      "batch_size": 64,
+      "model_load_s": 1.91,
+      "metrics": {
+        "hit_at_1": 0.975,
+        "hit_at_5": 0.99,
+        "hit_at_10": 0.99,
+        "recall_at_1": 0.3144,
+        "recall_at_5": 0.8472,
+        "recall_at_10": 0.939,
+        "mrr_at_10": 0.9825,
+        "ndcg_at_10": 0.9532
+      },
+      "latency_ms": {
+        "ce_only_p50": 2080.97,
+        "ce_only_p95": 2388.01,
+        "ce_only_mean": 2067.39,
+        "hybrid_p50": 21.38,
+        "hybrid_p95": 30.73,
+        "total_p50": 2105.25,
+        "total_p95": 2407.32
+      },
+      "ce_wall_s": 413.49,
+      "source": "benchmarks/results/rerank_tradeoff_ckpt_c15_t4_char384.json",
+      "run": "补跑（每个配置独立进程）",
+      "ndcg_drop_vs_baseline": 0.0,
+      "ce_p50_reduction_pct_vs_baseline": -48.5,
+      "total_p50_reduction_pct_vs_baseline": -47.4
+    },
+    {
+      "name": "c15_t2_char384",
+      "note": "onnxruntime 线程 2",
+      "model": "BAAI/bge-reranker-v2-m3-int8",
+      "cand_limit": 15,
+      "onnx_threads": 2,
+      "max_tokens": null,
+      "tokenizer_truncation": {
+        "max_length": 8192,
+        "stride": 0,
+        "strategy": "longest_first",
+        "direction": "right"
+      },
+      "char_trunc": 384,
+      "batch_size": 64,
+      "model_load_s": 2.06,
+      "metrics": {
+        "hit_at_1": 0.975,
+        "hit_at_5": 0.99,
+        "hit_at_10": 0.99,
+        "recall_at_1": 0.3144,
+        "recall_at_5": 0.8472,
+        "recall_at_10": 0.939,
+        "mrr_at_10": 0.9825,
+        "ndcg_at_10": 0.9532
+      },
+      "latency_ms": {
+        "ce_only_p50": 4155.7,
+        "ce_only_p95": 4700.71,
+        "ce_only_mean": 4107.52,
+        "hybrid_p50": 21.38,
+        "hybrid_p95": 30.73,
+        "total_p50": 4179.94,
+        "total_p95": 4729.59
+      },
+      "ce_wall_s": 821.51,
+      "source": "benchmarks/results/rerank_tradeoff_ckpt_c15_t2_char384.json",
+      "run": "补跑（每个配置独立进程）",
+      "ndcg_drop_vs_baseline": 0.0,
+      "ce_p50_reduction_pct_vs_baseline": -196.6,
+      "total_p50_reduction_pct_vs_baseline": -192.7
+    },
+    {
+      "name": "bge_reranker_base_c15_t8_char384",
+      "note": "更小 reranker：bge-reranker-base",
+      "model": "BAAI/bge-reranker-base",
+      "cand_limit": 15,
+      "onnx_threads": 8,
+      "max_tokens": null,
+      "tokenizer_truncation": {
+        "max_length": 8192,
+        "stride": 0,
+        "strategy": "longest_first",
+        "direction": "right"
+      },
+      "char_trunc": 384,
+      "batch_size": 64,
+      "model_load_s": 11.31,
+      "metrics": {
+        "hit_at_1": 0.97,
+        "hit_at_5": 0.99,
+        "hit_at_10": 0.99,
+        "recall_at_1": 0.3094,
+        "recall_at_5": 0.8391,
+        "recall_at_10": 0.9354,
+        "mrr_at_10": 0.9792,
+        "ndcg_at_10": 0.9466
+      },
+      "latency_ms": {
+        "ce_only_p50": 825.64,
+        "ce_only_p95": 2484.26,
+        "ce_only_mean": 1125.34,
+        "hybrid_p50": 20.54,
+        "hybrid_p95": 27.57,
+        "total_p50": 847.35,
+        "total_p95": 2507.01
+      },
+      "ce_wall_s": 225.07,
+      "source": "benchmarks/results/rerank_tradeoff_ckpt_bge_reranker_base_c15_t8_char384.json",
+      "run": "补跑（每个配置独立进程）",
+      "ndcg_drop_vs_baseline": 0.0066,
+      "ce_p50_reduction_pct_vs_baseline": 41.1,
+      "total_p50_reduction_pct_vs_baseline": 40.7
+    },
+    {
+      "name": "jina_v2_multilingual_c15_t8_char384",
+      "note": "更小 reranker：jina-reranker-v2-base-multilingual",
+      "model": "jinaai/jina-reranker-v2-base-multilingual",
+      "cand_limit": 15,
+      "onnx_threads": 8,
+      "max_tokens": null,
+      "tokenizer_truncation": {
+        "max_length": 8192,
+        "stride": 0,
+        "strategy": "longest_first",
+        "direction": "right"
+      },
+      "char_trunc": 384,
+      "batch_size": 64,
+      "model_load_s": 8.61,
+      "metrics": {
+        "hit_at_1": 0.8,
+        "hit_at_5": 0.96,
+        "hit_at_10": 0.98,
+        "recall_at_1": 0.2494,
+        "recall_at_5": 0.7143,
+        "recall_at_10": 0.8834,
+        "mrr_at_10": 0.8674,
+        "ndcg_at_10": 0.8368
+      },
+      "latency_ms": {
+        "ce_only_p50": 1198.89,
+        "ce_only_p95": 3033.05,
+        "ce_only_mean": 1606.85,
+        "hybrid_p50": 20.45,
+        "hybrid_p95": 29.58,
+        "total_p50": 1220.61,
+        "total_p95": 3051.97
+      },
+      "ce_wall_s": 321.38,
+      "source": "benchmarks/results/rerank_tradeoff_ckpt_jina_v2_multilingual_c15_t8_char384.json",
+      "run": "补跑（每个配置独立进程）",
+      "ndcg_drop_vs_baseline": 0.1164,
+      "ce_p50_reduction_pct_vs_baseline": 14.4,
+      "total_p50_reduction_pct_vs_baseline": 14.5
+    },
+    {
+      "name": "minilm_l6_c15_t8_char384",
+      "note": "更小 reranker：ms-marco-MiniLM-L-6-v2（英文模型）",
+      "model": "Xenova/ms-marco-MiniLM-L-6-v2",
+      "cand_limit": 15,
+      "onnx_threads": 8,
+      "max_tokens": null,
+      "tokenizer_truncation": {
+        "max_length": 8192,
+        "stride": 0,
+        "strategy": "longest_first",
+        "direction": "right"
+      },
+      "char_trunc": 384,
+      "batch_size": 64,
+      "model_load_s": 1.92,
+      "metrics": {
+        "hit_at_1": 0.62,
+        "hit_at_5": 0.93,
+        "hit_at_10": 0.96,
+        "recall_at_1": 0.1605,
+        "recall_at_5": 0.5767,
+        "recall_at_10": 0.7965,
+        "mrr_at_10": 0.7384,
+        "ndcg_at_10": 0.6956
+      },
+      "latency_ms": {
+        "ce_only_p50": 195.11,
+        "ce_only_p95": 616.44,
+        "ce_only_mean": 246.17,
+        "hybrid_p50": 19.86,
+        "hybrid_p95": 25.22,
+        "total_p50": 215.0,
+        "total_p95": 635.6
+      },
+      "ce_wall_s": 49.24,
+      "source": "benchmarks/results/rerank_tradeoff_ckpt_minilm_l6_c15_t8_char384.json",
+      "run": "补跑（每个配置独立进程）",
+      "ndcg_drop_vs_baseline": 0.2576,
+      "ce_p50_reduction_pct_vs_baseline": 86.1,
+      "total_p50_reduction_pct_vs_baseline": 84.9
+    }
+  ],
+  "skipped": {
+    "c15_t1_char384": "按要求跳过：线程数不改变打分，只影响延迟；t4/t2 已显示线程越少越慢",
+    "c15_t8_notrunc": "两次运行均触发系统 OOM（不截断时个别文档达 8192 token，激活内存暴涨），未得到结果"
+  },
+  "recommended": {
+    "name": "c15_t8_tok128_char384",
+    "rule": "nDCG@10 下降不超过 0.01 的配置中，CE-only P50 降幅最大者"
+  },
+  "notes": [
+    "fastembed 0.10.1 的 TextCrossEncoder.rerank 没有 max_length 参数，token 截断通过 ce.model.tokenizer.enable_truncation(n) 设置",
+    "tokenizer 默认 truncation max_length=8192",
+    "默认 batch_size=64，候选数 <=15，因此基线已经是一次把全部候选送入同一批",
+    "run1 与补跑不在同一进程，且机器期间发生过 OOM 重启 PG；跨 run 的延迟比较存在机器状态差异"
+  ]
+}

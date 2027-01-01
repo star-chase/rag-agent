@@ -4,7 +4,7 @@ import asyncio, json, os, random, subprocess, sys, time
 from collections import defaultdict
 from pathlib import Path
 
-ROOT = Path("/workspace/work/rag-agent-bench")
+ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 os.environ["DATABASE_URL"] = "postgresql+asyncpg://rag:rag@127.0.0.1:5432/rag_agent_bench"
 os.environ["ENV"] = "test"

@@ -28,6 +28,7 @@ from sqlalchemy import text
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "benchmarks"))
 
 os.environ.setdefault("DATABASE_URL", "postgresql+asyncpg://rag:rag@127.0.0.1:5432/rag_agent_bench")
 os.environ.setdefault("ENV", "test")
@@ -38,6 +39,7 @@ os.environ["DEBUG"] = "false"
 from app.config import settings  # noqa: E402
 from app.db.session import AsyncSessionLocal  # noqa: E402
 from app.services import rag_service, rerank_service  # noqa: E402
+from bench_hw import get_hardware_info, get_session_providers, parse_providers_env, prepare_ort_for_providers  # noqa: E402
 
 SEED = 42
 NUM_QUERIES = 200
@@ -125,16 +127,7 @@ def compute_metrics(ranked_pids: list[list[str]], qrels_list: list[set[str]]) ->
 
 
 def get_cpu_info() -> dict:
-    model = platform.processor() or "unknown"
-    try:
-        out = subprocess.check_output(["lscpu"], text=True)
-        for line in out.splitlines():
-            if "Model name:" in line:
-                model = line.split(":", 1)[1].strip()
-                break
-    except Exception:
-        pass
-    return {"cpu_model": model, "cpu_cores": os.cpu_count(), "gpu": None}
+    return get_hardware_info(ROOT)
 
 
 async def load_dataset_and_index() -> tuple[int, list[dict], dict[int, str], dict[str, list[float]]]:
@@ -170,12 +163,17 @@ async def load_dataset_and_index() -> tuple[int, list[dict], dict[int, str], dic
     print(f"[Dataset] queries={len(sampled_queries)}, positives={len(pos_pids)}, distractors={len(neg_pids)}, total_chunks={len(selected_pids)}")
 
     # Encode passages & queries with BAAI/bge-small-zh-v1.5
-    emb = TextEmbedding(model_name=EMBED_MODEL, threads=8)
+    embed_providers = parse_providers_env("EMBED_PROVIDERS")
+    prepare_ort_for_providers(embed_providers)
+    emb_kwargs = {"model_name": EMBED_MODEL, "threads": 8}
+    if embed_providers is not None:
+        emb_kwargs["providers"] = embed_providers
+    emb = TextEmbedding(**emb_kwargs)
     t_enc = time.perf_counter()
     passage_texts = [corpus_map[pid][:512] for pid in selected_pids]
     passage_vecs = [pad_to_1024(v) for v in emb.embed(passage_texts, batch_size=64)]
     enc_s = time.perf_counter() - t_enc
-    print(f"[Encode] {len(passage_vecs)} passages encoded in {enc_s:.1f}s ({len(passage_vecs)/enc_s:.1f} p/s)")
+    print(f"[Encode] {len(passage_vecs)} passages encoded in {enc_s:.1f}s ({len(passage_vecs)/enc_s:.1f} p/s) providers={get_session_providers(emb)}")
 
     query_texts = [BGE_ZH_QUERY_PREFIX + q["text"] for q in sampled_queries]
     q_vecs_list = [pad_to_1024(v) for v in emb.embed(query_texts, batch_size=32)]

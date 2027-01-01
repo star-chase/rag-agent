@@ -169,7 +169,15 @@ async def rerank(
     if mode == "llm" and not allow_llm:
         return [RerankedItem(chunk=item, rerank_score=item.score) for item in candidates[:top_k]]
     if mode in ("llm", "cross_encoder"):
-        default_scorer = _cross_encoder_score_batch if mode == "cross_encoder" else _llm_score_batch
+        if mode == "cross_encoder":
+            if settings.rerank_provider == "local":
+                from app.services import local_reranker
+
+                default_scorer = local_reranker.local_cross_encoder_score_batch
+            else:
+                default_scorer = _cross_encoder_score_batch
+        else:
+            default_scorer = _llm_score_batch
         active_scorer = scorer or default_scorer
         try:
             scores = await active_scorer(

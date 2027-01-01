@@ -24,8 +24,8 @@ from pathlib import Path
 import httpx
 
 ROOT = Path(__file__).resolve().parent.parent
-VENV_PY = "/workspace/repos-venv/rag/bin/python"
-VENV_UVICORN = "/workspace/repos-venv/rag/bin/uvicorn"
+VENV_PY = sys.executable
+VENV_UVICORN = str(Path(sys.executable).parent / "uvicorn")
 JAVA_JAR = str(ROOT / "java-service" / "target" / "rag-business.jar")
 INTERNAL_TOKEN = "bench-internal-token-0123456789abcdef"
 JWT_SECRET = "bench-jwt-secret-0123456789abcdef0123456789"

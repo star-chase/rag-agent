@@ -28,6 +28,7 @@ from sqlalchemy import text
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "benchmarks"))
 
 os.environ.setdefault("DATABASE_URL", "postgresql+asyncpg://rag:rag@127.0.0.1:5432/rag_agent_bench")
 os.environ.setdefault("ENV", "test")
@@ -38,6 +39,13 @@ os.environ["DEBUG"] = "false"
 from app.config import settings  # noqa: E402
 from app.db.session import AsyncSessionLocal  # noqa: E402
 from app.services import rag_service, rerank_service  # noqa: E402
+from bench_hw import (  # noqa: E402
+    GpuMonitor,
+    get_hardware_info,
+    get_session_providers,
+    parse_providers_env,
+    prepare_ort_for_providers,
+)
 
 SEED = 42
 NUM_QUERIES = 200
@@ -125,16 +133,7 @@ def compute_metrics(ranked_pids: list[list[str]], qrels_list: list[set[str]]) ->
 
 
 def get_cpu_info() -> dict:
-    model = platform.processor() or "unknown"
-    try:
-        out = subprocess.check_output(["lscpu"], text=True)
-        for line in out.splitlines():
-            if "Model name:" in line:
-                model = line.split(":", 1)[1].strip()
-                break
-    except Exception:
-        pass
-    return {"cpu_model": model, "cpu_cores": os.cpu_count(), "gpu": None}
+    return get_hardware_info(ROOT)
 
 
 async def load_dataset_and_index() -> tuple[int, list[dict], dict[int, str], dict[str, list[float]]]:
@@ -170,12 +169,17 @@ async def load_dataset_and_index() -> tuple[int, list[dict], dict[int, str], dic
     print(f"[Dataset] queries={len(sampled_queries)}, positives={len(pos_pids)}, distractors={len(neg_pids)}, total_chunks={len(selected_pids)}")
 
     # Encode passages & queries with BAAI/bge-small-zh-v1.5
-    emb = TextEmbedding(model_name=EMBED_MODEL, threads=8)
+    embed_providers = parse_providers_env("EMBED_PROVIDERS")
+    prepare_ort_for_providers(embed_providers)
+    emb_kwargs = {"model_name": EMBED_MODEL, "threads": 8}
+    if embed_providers is not None:
+        emb_kwargs["providers"] = embed_providers
+    emb = TextEmbedding(**emb_kwargs)
     t_enc = time.perf_counter()
     passage_texts = [corpus_map[pid][:512] for pid in selected_pids]
     passage_vecs = [pad_to_1024(v) for v in emb.embed(passage_texts, batch_size=64)]
     enc_s = time.perf_counter() - t_enc
-    print(f"[Encode] {len(passage_vecs)} passages encoded in {enc_s:.1f}s ({len(passage_vecs)/enc_s:.1f} p/s)")
+    print(f"[Encode] {len(passage_vecs)} passages encoded in {enc_s:.1f}s ({len(passage_vecs)/enc_s:.1f} p/s) providers={get_session_providers(emb)}")
 
     query_texts = [BGE_ZH_QUERY_PREFIX + q["text"] for q in sampled_queries]
     q_vecs_list = [pad_to_1024(v) for v in emb.embed(query_texts, batch_size=32)]
@@ -291,30 +295,41 @@ async def run_eval() -> None:
     hyb_metrics = compute_metrics(hyb_preds, qrels_list)
     print(f"[Hybrid+RRF] {hyb_metrics} p50={percentile(hyb_lat,50)}ms p95={percentile(hyb_lat,95)}ms")
 
-    # 4. Hybrid + RRF + Cross-Encoder Rerank (real rerank_service.rerank + BAAI/bge-reranker-v2-m3-int8)
+    # 4. Hybrid + RRF + Cross-Encoder Rerank
     settings.rerank_mode = "cross_encoder"
-    ce = TextCrossEncoder(model_name=RERANK_MODEL, threads=8)
+    rerank_providers = parse_providers_env("RERANK_PROVIDERS", os.environ.get("RERANK_LOCAL_PROVIDERS"))
+    prepare_ort_for_providers(rerank_providers)
+    ce_kwargs = {"model_name": RERANK_MODEL, "threads": 8}
+    if rerank_providers is not None:
+        ce_kwargs["providers"] = rerank_providers
+    ce = TextCrossEncoder(**ce_kwargs)
+    rerank_active = get_session_providers(ce)
 
     async def local_ce_scorer(query: str, contents: list[str]) -> list[float]:
         truncated = [c[:384] for c in contents]
         return [float(s) for s in ce.rerank(query, truncated)]
 
+    for q, cands in zip(eval_queries[:3], hyb_candidates_all[:3]):
+        await rerank_service.rerank(q["text"], cands, top_k=TOP_K, scorer=local_ce_scorer)
+
     ce_preds: list[list[str]] = []
     ce_only_lat: list[float] = []
     ce_total_lat: list[float] = []
     t_ce_start = time.perf_counter()
-    for idx, (q, cands, h_ms) in enumerate(zip(eval_queries, hyb_candidates_all, hyb_lat), start=1):
-        t0 = time.perf_counter()
-        reranked = await rerank_service.rerank(q["text"], cands, top_k=TOP_K, scorer=local_ce_scorer)
-        ce_ms = (time.perf_counter() - t0) * 1000.0
-        ce_only_lat.append(ce_ms)
-        ce_total_lat.append(h_ms + ce_ms)
-        ce_preds.append([chunk_id_to_pid[item.chunk.chunk.id] for item in reranked])
-        if idx % 50 == 0:
-            print(f"[CE Rerank] {idx}/{len(eval_queries)} done ({time.perf_counter()-t_ce_start:.1f}s)")
+    with GpuMonitor() as gpu_mon:
+        for idx, (q, cands, h_ms) in enumerate(zip(eval_queries, hyb_candidates_all, hyb_lat), start=1):
+            t0 = time.perf_counter()
+            reranked = await rerank_service.rerank(q["text"], cands, top_k=TOP_K, scorer=local_ce_scorer)
+            ce_ms = (time.perf_counter() - t0) * 1000.0
+            ce_only_lat.append(ce_ms)
+            ce_total_lat.append(h_ms + ce_ms)
+            ce_preds.append([chunk_id_to_pid[item.chunk.chunk.id] for item in reranked])
+            if idx % 50 == 0:
+                print(f"[CE Rerank] {idx}/{len(eval_queries)} done ({time.perf_counter()-t_ce_start:.1f}s)")
+    ce_gpu_stats = gpu_mon.summary()
 
     ce_metrics = compute_metrics(ce_preds, qrels_list)
-    print(f"[Hybrid+CE]  {ce_metrics} ce_p50={percentile(ce_only_lat,50)}ms total_p50={percentile(ce_total_lat,50)}ms")
+    print(f"[Hybrid+CE]  {ce_metrics} ce_p50={percentile(ce_only_lat,50)}ms total_p50={percentile(ce_total_lat,50)}ms providers={rerank_active}")
 
     result = {
         "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
@@ -336,6 +351,8 @@ async def run_eval() -> None:
             "embedding_padding_note": "L2-normalized 512-dim vectors zero-padded to 1024-dim to match chunks.embedding vector(1024) schema with exact cosine similarity equivalence",
             "reranker": RERANK_MODEL,
             "reranker_truncation_chars": 384,
+            "reranker_requested_providers": rerank_providers or [],
+            "reranker_active_providers": rerank_active,
         },
         "hardware": get_cpu_info(),
         "database": {
@@ -365,7 +382,8 @@ async def run_eval() -> None:
                     "ce_only_p50": percentile(ce_only_lat, 50),
                     "ce_only_p95": percentile(ce_only_lat, 95),
                     "ce_only_mean": round(sum(ce_only_lat)/len(ce_only_lat), 2),
-                    "note": "CPU-only ONNX int8 inference (no GPU on box)",
+                    "active_providers": rerank_active,
+                    "gpu_stats": ce_gpu_stats,
                 },
             },
         },

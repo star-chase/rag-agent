@@ -6,7 +6,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-sys.path.insert(0, "/workspace/work/rag-agent-bench/benchmarks")
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "benchmarks"))
 import run_cte_50k_bench as b
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from app.services import rag_service
@@ -50,7 +51,7 @@ async def run() -> None:
     )
     plan = [ln for ln in r.stdout.splitlines() if ln.strip() and ln.strip() != "SET"]
 
-    p = Path("/workspace/work/rag-agent-bench/benchmarks/results/bench_cte_50k.json")
+    p = ROOT / "benchmarks" / "results" / "bench_cte_50k.json"
     data = json.loads(p.read_text(encoding="utf-8"))
     data["mode_comparisons"] = [
         x for x in data["mode_comparisons"]
