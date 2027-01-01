@@ -1,0 +1,149 @@
+{
+  "run": "full sweep started 2027-01-01 09:27, killed by OOM",
+  "kb_line": "[KB] db=rag_agent_bench kb_id=1 chunks=5000 pid_set_matches_seed42_selection=True",
+  "hybrid_lines": [
+    "[Hybrid lim=15] {'hit_at_1': 0.925, 'hit_at_5': 0.98, 'hit_at_10': 0.99, 'recall_at_1': 0.2794, 'recall_at_5': 0.7705, 'recall_at_10': 0.9154, 'mrr_at_10': 0.9502, 'ndcg_at_10': 0.8967} p50=28.06 p95=39.5 n_cands=[15, 15, 15, 15, 15]",
+    "[Hybrid lim=10] {'hit_at_1': 0.925, 'hit_at_5': 0.985, 'hit_at_10': 0.99, 'recall_at_1': 0.2798, 'recall_at_5': 0.779, 'recall_at_10': 0.9211, 'mrr_at_10': 0.9512, 'ndcg_at_10': 0.9005} p50=20.69 p95=26.92 n_cands=[10, 10, 10, 10, 10]",
+    "[Hybrid lim=8] {'hit_at_1': 0.93, 'hit_at_5': 0.985, 'hit_at_10': 0.99, 'recall_at_1': 0.2848, 'recall_at_5': 0.7794, 'recall_at_10': 0.889, 'mrr_at_10': 0.9528, 'ndcg_at_10': 0.8823} p50=24.42 p95=31.19 n_cands=[8, 8, 8, 8, 8]",
+    "[Hybrid lim=5] {'hit_at_1': 0.935, 'hit_at_5': 0.985, 'hit_at_10': 0.985, 'recall_at_1': 0.2856, 'recall_at_5': 0.7788, 'recall_at_10': 0.7788, 'mrr_at_10': 0.956, 'ndcg_at_10': 0.8167} p50=20.92 p95=33.2 n_cands=[5, 5, 5, 5, 5]"
+  ],
+  "candidate_recall_line": "[Candidate recall] {15: 0.9457, 10: 0.9211, 8: 0.889, 5: 0.7788}",
+  "configs": [
+    {
+      "name": "baseline_c15_t8_char384",
+      "source": "benchmarks/results/logs/rerank_tradeoff_run1_oom.log（进程在写 JSON 前被 OOM 杀死，逐查询明细丢失，仅保留日志汇总行）",
+      "metrics": {
+        "ndcg_at_10": 0.9532,
+        "mrr_at_10": 0.9825,
+        "hit_at_1": 0.975,
+        "recall_at_10": 0.939
+      },
+      "latency_ms": {
+        "ce_only_p50": 1400.95,
+        "ce_only_p95": 4098.52,
+        "total_p50": 1428.01,
+        "total_p95": 4131.79
+      },
+      "ce_wall_s": 386.4
+    },
+    {
+      "name": "c10_t8_char384",
+      "source": "benchmarks/results/logs/rerank_tradeoff_run1_oom.log（进程在写 JSON 前被 OOM 杀死，逐查询明细丢失，仅保留日志汇总行）",
+      "metrics": {
+        "ndcg_at_10": 0.9421,
+        "mrr_at_10": 0.9825,
+        "hit_at_1": 0.975,
+        "recall_at_10": 0.9211
+      },
+      "latency_ms": {
+        "ce_only_p50": 1034.04,
+        "ce_only_p95": 3039.38,
+        "total_p50": 1055.98,
+        "total_p95": 3060.75
+      },
+      "ce_wall_s": 289.5
+    },
+    {
+      "name": "c8_t8_char384",
+      "source": "benchmarks/results/logs/rerank_tradeoff_run1_oom.log（进程在写 JSON 前被 OOM 杀死，逐查询明细丢失，仅保留日志汇总行）",
+      "metrics": {
+        "ndcg_at_10": 0.9217,
+        "mrr_at_10": 0.9875,
+        "hit_at_1": 0.985,
+        "recall_at_10": 0.889
+      },
+      "latency_ms": {
+        "ce_only_p50": 823.25,
+        "ce_only_p95": 2557.88,
+        "total_p50": 849.5,
+        "total_p95": 2584.96
+      },
+      "ce_wall_s": 226.6
+    },
+    {
+      "name": "c5_t8_char384",
+      "source": "benchmarks/results/logs/rerank_tradeoff_run1_oom.log（进程在写 JSON 前被 OOM 杀死，逐查询明细丢失，仅保留日志汇总行）",
+      "metrics": {
+        "ndcg_at_10": 0.8397,
+        "mrr_at_10": 0.9775,
+        "hit_at_1": 0.97,
+        "recall_at_10": 0.7788
+      },
+      "latency_ms": {
+        "ce_only_p50": 496.17,
+        "ce_only_p95": 678.92,
+        "total_p50": 520.03,
+        "total_p95": 701.7
+      },
+      "ce_wall_s": 102.7
+    },
+    {
+      "name": "c15_t8_tok512_char384",
+      "source": "benchmarks/results/logs/rerank_tradeoff_run1_oom.log（进程在写 JSON 前被 OOM 杀死，逐查询明细丢失，仅保留日志汇总行）",
+      "metrics": {
+        "ndcg_at_10": 0.9532,
+        "mrr_at_10": 0.9825,
+        "hit_at_1": 0.975,
+        "recall_at_10": 0.939
+      },
+      "latency_ms": {
+        "ce_only_p50": 1392.07,
+        "ce_only_p95": 4326.38,
+        "total_p50": 1422.51,
+        "total_p95": 4351.41
+      },
+      "ce_wall_s": 402.2
+    },
+    {
+      "name": "c15_t8_tok256_char384",
+      "source": "benchmarks/results/logs/rerank_tradeoff_run1_oom.log（进程在写 JSON 前被 OOM 杀死，逐查询明细丢失，仅保留日志汇总行）",
+      "metrics": {
+        "ndcg_at_10": 0.9523,
+        "mrr_at_10": 0.98,
+        "hit_at_1": 0.97,
+        "recall_at_10": 0.939
+      },
+      "latency_ms": {
+        "ce_only_p50": 1162.54,
+        "ce_only_p95": 3578.44,
+        "total_p50": 1196.09,
+        "total_p95": 3606.0
+      },
+      "ce_wall_s": 317.3
+    },
+    {
+      "name": "c15_t8_tok128_char384",
+      "source": "benchmarks/results/logs/rerank_tradeoff_run1_oom.log（进程在写 JSON 前被 OOM 杀死，逐查询明细丢失，仅保留日志汇总行）",
+      "metrics": {
+        "ndcg_at_10": 0.9463,
+        "mrr_at_10": 0.9817,
+        "hit_at_1": 0.975,
+        "recall_at_10": 0.9356
+      },
+      "latency_ms": {
+        "ce_only_p50": 597.93,
+        "ce_only_p95": 1868.78,
+        "total_p50": 626.11,
+        "total_p95": 1890.85
+      },
+      "ce_wall_s": 161.6
+    },
+    {
+      "name": "c15_t8_tok512_nochar",
+      "source": "benchmarks/results/logs/rerank_tradeoff_run1_oom.log（进程在写 JSON 前被 OOM 杀死，逐查询明细丢失，仅保留日志汇总行）",
+      "metrics": {
+        "ndcg_at_10": 0.9541,
+        "mrr_at_10": 0.9825,
+        "hit_at_1": 0.975,
+        "recall_at_10": 0.9397
+      },
+      "latency_ms": {
+        "ce_only_p50": 1897.4,
+        "ce_only_p95": 5779.44,
+        "total_p50": 1930.6,
+        "total_p95": 5806.92
+      },
+      "ce_wall_s": 516.4
+    }
+  ]
+}

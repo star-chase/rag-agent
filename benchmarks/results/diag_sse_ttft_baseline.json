@@ -1,0 +1,523 @@
+{
+  "label": "baseline",
+  "python_uvicorn_workers": 1,
+  "mock_uvicorn_workers": 1,
+  "timestamp": "2027-01-01T11:25:36+0800",
+  "cases": [
+    {
+      "case": "mock_direct",
+      "concurrency": 1,
+      "succeeded": 1,
+      "failed": 0,
+      "wall_time_ms": 2510.91,
+      "ttft_ms": {
+        "p50": 103.09,
+        "p95": 103.09,
+        "p99": 103.09,
+        "min": 103.09,
+        "max": 103.09
+      },
+      "ttft_ms_all_sorted": [
+        103.1
+      ],
+      "total_ms": {
+        "p50": 2510.78,
+        "p95": 2510.78,
+        "p99": 2510.78
+      },
+      "cpu_seconds": {
+        "mock": 0.0,
+        "python": 0.0,
+        "java": 0.02
+      },
+      "cpu_percent_of_one_core": {
+        "mock": 0.0,
+        "python": 0.0,
+        "java": 0.8
+      },
+      "pg_conns": {
+        "peak_java_jdbc": 3,
+        "peak_python_asyncpg": 1,
+        "peak_python_asyncpg_active": 0
+      },
+      "errors": []
+    },
+    {
+      "case": "mock_direct",
+      "concurrency": 10,
+      "succeeded": 10,
+      "failed": 0,
+      "wall_time_ms": 2526.23,
+      "ttft_ms": {
+        "p50": 112.86,
+        "p95": 114.4,
+        "p99": 114.46,
+        "min": 104.56,
+        "max": 114.48
+      },
+      "ttft_ms_all_sorted": [
+        104.6,
+        112.3,
+        112.5,
+        112.7,
+        112.8,
+        112.9,
+        113.6,
+        114.0,
+        114.3,
+        114.5
+      ],
+      "total_ms": {
+        "p50": 2517.58,
+        "p95": 2522.85,
+        "p99": 2522.89
+      },
+      "cpu_seconds": {
+        "mock": 0.03,
+        "python": 0.01,
+        "java": 0.0
+      },
+      "cpu_percent_of_one_core": {
+        "mock": 1.2,
+        "python": 0.4,
+        "java": 0.0
+      },
+      "pg_conns": {
+        "peak_java_jdbc": 3,
+        "peak_python_asyncpg": 1,
+        "peak_python_asyncpg_active": 0
+      },
+      "errors": []
+    },
+    {
+      "case": "mock_direct",
+      "concurrency": 50,
+      "succeeded": 50,
+      "failed": 0,
+      "wall_time_ms": 2574.39,
+      "ttft_ms": {
+        "p50": 141.96,
+        "p95": 152.66,
+        "p99": 153.16,
+        "min": 113.92,
+        "max": 153.49
+      },
+      "ttft_ms_all_sorted": [
+        113.9,
+        113.9,
+        115.2,
+        115.5,
+        117.5,
+        117.6,
+        119.3,
+        120.0,
+        123.2,
+        123.2,
+        131.8,
+        132.5,
+        132.7,
+        134.6,
+        134.6,
+        135.2,
+        135.6,
+        136.5,
+        136.6,
+        137.2,
+        138.5,
+        140.5,
+        140.5,
+        140.5,
+        141.9,
+        142.0,
+        142.1,
+        142.9,
+        143.7,
+        143.7,
+        144.5,
+        144.6,
+        145.4,
+        145.4,
+        145.5,
+        146.3,
+        146.9,
+        147.7,
+        148.5,
+        150.2,
+        150.4,
+        151.0,
+        151.8,
+        152.1,
+        152.3,
+        152.5,
+        152.7,
+        152.7,
+        152.8,
+        153.5
+      ],
+      "total_ms": {
+        "p50": 2546.6,
+        "p95": 2560.3,
+        "p99": 2560.84
+      },
+      "cpu_seconds": {
+        "mock": 0.07,
+        "python": 0.0,
+        "java": 0.01
+      },
+      "cpu_percent_of_one_core": {
+        "mock": 2.7,
+        "python": 0.0,
+        "java": 0.4
+      },
+      "pg_conns": {
+        "peak_java_jdbc": 3,
+        "peak_python_asyncpg": 1,
+        "peak_python_asyncpg_active": 0
+      },
+      "errors": []
+    },
+    {
+      "case": "python_direct",
+      "concurrency": 1,
+      "succeeded": 1,
+      "failed": 0,
+      "wall_time_ms": 2564.23,
+      "ttft_ms": {
+        "p50": 157.06,
+        "p95": 157.06,
+        "p99": 157.06,
+        "min": 157.06,
+        "max": 157.06
+      },
+      "ttft_ms_all_sorted": [
+        157.1
+      ],
+      "total_ms": {
+        "p50": 2564.1,
+        "p95": 2564.1,
+        "p99": 2564.1
+      },
+      "cpu_seconds": {
+        "mock": 0.01,
+        "python": 0.03,
+        "java": 0.0
+      },
+      "cpu_percent_of_one_core": {
+        "mock": 0.4,
+        "python": 1.2,
+        "java": 0.0
+      },
+      "pg_conns": {
+        "peak_java_jdbc": 3,
+        "peak_python_asyncpg": 1,
+        "peak_python_asyncpg_active": 0
+      },
+      "errors": []
+    },
+    {
+      "case": "python_direct",
+      "concurrency": 10,
+      "succeeded": 10,
+      "failed": 0,
+      "wall_time_ms": 3992.32,
+      "ttft_ms": {
+        "p50": 1375.22,
+        "p95": 1579.27,
+        "p99": 1584.54,
+        "min": 135.82,
+        "max": 1585.86
+      },
+      "ttft_ms_all_sorted": [
+        135.8,
+        205.0,
+        1250.4,
+        1306.6,
+        1329.8,
+        1420.7,
+        1432.2,
+        1444.0,
+        1571.2,
+        1585.9
+      ],
+      "total_ms": {
+        "p50": 3778.66,
+        "p95": 3983.1,
+        "p99": 3988.52
+      },
+      "cpu_seconds": {
+        "mock": 0.03,
+        "python": 0.23,
+        "java": 0.01
+      },
+      "cpu_percent_of_one_core": {
+        "mock": 0.8,
+        "python": 5.8,
+        "java": 0.3
+      },
+      "pg_conns": {
+        "peak_java_jdbc": 3,
+        "peak_python_asyncpg": 9,
+        "peak_python_asyncpg_active": 8
+      },
+      "errors": []
+    },
+    {
+      "case": "python_direct",
+      "concurrency": 50,
+      "succeeded": 50,
+      "failed": 0,
+      "wall_time_ms": 6184.48,
+      "ttft_ms": {
+        "p50": 1127.66,
+        "p95": 3717.8,
+        "p99": 3765.47,
+        "min": 279.99,
+        "max": 3769.42
+      },
+      "ttft_ms_all_sorted": [
+        280.0,
+        283.2,
+        284.5,
+        291.1,
+        349.1,
+        351.1,
+        412.4,
+        462.0,
+        464.5,
+        465.2,
+        466.9,
+        591.2,
+        591.6,
+        651.2,
+        683.3,
+        729.4,
+        796.2,
+        904.7,
+        905.1,
+        1003.0,
+        1054.5,
+        1055.0,
+        1118.3,
+        1118.7,
+        1120.0,
+        1135.3,
+        1159.2,
+        1219.6,
+        1219.8,
+        1220.2,
+        2068.6,
+        2169.3,
+        2575.0,
+        2653.2,
+        2941.9,
+        3000.0,
+        3044.9,
+        3085.5,
+        3145.6,
+        3434.3,
+        3445.5,
+        3527.5,
+        3532.4,
+        3543.1,
+        3565.1,
+        3633.2,
+        3716.2,
+        3719.1,
+        3761.4,
+        3769.4
+      ],
+      "total_ms": {
+        "p50": 3572.74,
+        "p95": 6124.42,
+        "p99": 6168.99
+      },
+      "cpu_seconds": {
+        "mock": 0.12,
+        "python": 0.94,
+        "java": 0.01
+      },
+      "cpu_percent_of_one_core": {
+        "mock": 1.9,
+        "python": 15.2,
+        "java": 0.2
+      },
+      "pg_conns": {
+        "peak_java_jdbc": 3,
+        "peak_python_asyncpg": 30,
+        "peak_python_asyncpg_active": 20
+      },
+      "errors": []
+    },
+    {
+      "case": "java_e2e",
+      "concurrency": 1,
+      "succeeded": 0,
+      "failed": 1,
+      "wall_time_ms": 25.76,
+      "ttft_ms": {
+        "p50": 0.0,
+        "p95": 0.0,
+        "p99": 0.0,
+        "min": null,
+        "max": null
+      },
+      "ttft_ms_all_sorted": [],
+      "total_ms": {
+        "p50": 0.0,
+        "p95": 0.0,
+        "p99": 0.0
+      },
+      "cpu_seconds": {
+        "mock": 0.0,
+        "python": 0.0,
+        "java": 0.04
+      },
+      "cpu_percent_of_one_core": {
+        "mock": 0.0,
+        "python": 0.0,
+        "java": 155.3
+      },
+      "pg_conns": {
+        "peak_java_jdbc": 3,
+        "peak_python_asyncpg": 10,
+        "peak_python_asyncpg_active": 0
+      },
+      "errors": [
+        null
+      ]
+    },
+    {
+      "case": "java_e2e",
+      "concurrency": 10,
+      "succeeded": 9,
+      "failed": 1,
+      "wall_time_ms": 3625.53,
+      "ttft_ms": {
+        "p50": 274.8,
+        "p95": 838.34,
+        "p99": 1137.45,
+        "min": 225.69,
+        "max": 1212.23
+      },
+      "ttft_ms_all_sorted": [
+        225.7,
+        247.0,
+        261.1,
+        273.6,
+        274.8,
+        276.7,
+        276.9,
+        277.5,
+        1212.2
+      ],
+      "total_ms": {
+        "p50": 2683.97,
+        "p95": 3248.57,
+        "p99": 3548.21
+      },
+      "cpu_seconds": {
+        "mock": 0.05,
+        "python": 0.2,
+        "java": 0.97
+      },
+      "cpu_percent_of_one_core": {
+        "mock": 1.4,
+        "python": 5.5,
+        "java": 26.8
+      },
+      "pg_conns": {
+        "peak_java_jdbc": 4,
+        "peak_python_asyncpg": 10,
+        "peak_python_asyncpg_active": 3
+      },
+      "errors": [
+        null
+      ]
+    },
+    {
+      "case": "java_e2e",
+      "concurrency": 50,
+      "succeeded": 40,
+      "failed": 10,
+      "wall_time_ms": 5768.58,
+      "ttft_ms": {
+        "p50": 880.96,
+        "p95": 3305.07,
+        "p99": 3353.28,
+        "min": 308.83,
+        "max": 3355.38
+      },
+      "ttft_ms_all_sorted": [
+        308.8,
+        321.5,
+        372.3,
+        419.9,
+        494.7,
+        504.8,
+        526.3,
+        528.7,
+        556.3,
+        572.5,
+        639.8,
+        670.9,
+        696.3,
+        716.5,
+        763.6,
+        777.1,
+        796.3,
+        848.5,
+        868.9,
+        878.5,
+        883.5,
+        907.2,
+        913.7,
+        940.6,
+        1823.6,
+        2530.0,
+        2595.3,
+        2763.6,
+        2870.4,
+        2973.5,
+        2994.5,
+        3078.2,
+        3102.2,
+        3226.9,
+        3288.7,
+        3289.9,
+        3293.1,
+        3302.7,
+        3350.0,
+        3355.4
+      ],
+      "total_ms": {
+        "p50": 3324.35,
+        "p95": 5709.12,
+        "p99": 5760.24
+      },
+      "cpu_seconds": {
+        "mock": 0.1,
+        "python": 0.83,
+        "java": 2.12
+      },
+      "cpu_percent_of_one_core": {
+        "mock": 1.7,
+        "python": 14.4,
+        "java": 36.8
+      },
+      "pg_conns": {
+        "peak_java_jdbc": 7,
+        "peak_python_asyncpg": 28,
+        "peak_python_asyncpg_active": 16
+      },
+      "errors": [
+        null,
+        null,
+        null,
+        null,
+        null
+      ]
+    }
+  ],
+  "python_child_processes": [],
+  "kb_id": 7
+}

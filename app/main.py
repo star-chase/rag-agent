@@ -1,5 +1,8 @@
 """FastAPI 应用入口。"""
+import os
 from contextlib import asynccontextmanager
+
+from loguru import logger
 from pathlib import Path
 
 from fastapi import FastAPI
@@ -9,12 +12,16 @@ from fastapi.staticfiles import StaticFiles
 from app.api.routes import auth, conversations, documents, health, internal, knowledge_bases, mcp_http
 from app.config import settings
 from app.core.redis import close_redis
+from app.db.session import warm_jieba_pool
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # 启动：强制校验内部通信令牌强度（非 test 环境下无论 ENV 是否为 dev 均必填强随机串）
     settings.require_strong_internal_api_token()
+    if settings.db_warm_jieba_on_startup and os.environ.get("TESTING") != "1":
+        warmed = await warm_jieba_pool()
+        logger.info("pg_jieba pool warmup: {} connections", warmed)
     yield
     # 关闭：释放资源
     await close_redis()

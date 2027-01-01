@@ -29,6 +29,12 @@ class Settings(BaseSettings):
 
     # 数据库 / Redis
     database_url: str = "postgresql+asyncpg://rag:rag@localhost:5432/rag_agent"
+    # Python 侧 SQLAlchemy 连接池。overflow 连接在归还时会被关闭，下次突发并发再新建连接时
+    # 每个新连接首次调用 pg_jieba 都要加载词典（单连接约 1 s，并发新建时更久），所以默认不留 overflow，
+    # 并在启动时对池内连接预热 pg_jieba（见 app.db.session.warm_jieba_pool）。
+    db_pool_size: int = 30
+    db_max_overflow: int = 0
+    db_warm_jieba_on_startup: bool = True
     redis_url: str = "redis://localhost:6379/0"
 
     # JWT

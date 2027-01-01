@@ -1,4 +1,5 @@
 """异步数据库引擎与会话管理。"""
+import asyncio
 import os
 from collections.abc import AsyncGenerator
 
@@ -16,8 +17,8 @@ engine_kwargs: dict = {"echo": settings.debug, "pool_pre_ping": True}
 if os.environ.get("TESTING") == "1":
     engine_kwargs["poolclass"] = NullPool
 else:
-    engine_kwargs["pool_size"] = 10
-    engine_kwargs["max_overflow"] = 20
+    engine_kwargs["pool_size"] = settings.db_pool_size
+    engine_kwargs["max_overflow"] = settings.db_max_overflow
 
 engine = create_async_engine(settings.database_url, **engine_kwargs)
 
@@ -58,3 +59,27 @@ async def get_db() -> AsyncGenerator[AsyncSession, None]:
         except Exception:
             await session.rollback()
             raise
+
+
+async def warm_jieba_pool(target_engine=None, size: int | None = None) -> int:
+    """启动时并发取出池内连接并各执行一次 pg_jieba 分词，让词典在连接建立后立即加载，
+    避免首批并发请求在各自连接上串行承担约 1 s 的词典加载。返回成功预热的连接数。"""
+    from sqlalchemy import text
+
+    eng = target_engine or engine
+    if eng.dialect.name != "postgresql":
+        return 0
+    n = size if size is not None else settings.db_pool_size
+    if n <= 0:
+        return 0
+
+    async def _warm_one() -> bool:
+        try:
+            async with eng.connect() as conn:
+                await conn.execute(text("SELECT to_tsvector('jiebacfg', '预热')"))
+            return True
+        except Exception:  # noqa: BLE001
+            return False
+
+    results = await asyncio.gather(*[_warm_one() for _ in range(n)])
+    return sum(1 for ok in results if ok)
