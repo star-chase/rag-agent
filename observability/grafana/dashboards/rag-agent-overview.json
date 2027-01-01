@@ -1,0 +1,84 @@
+{
+  "uid": "rag-agent-overview",
+  "title": "RAG Agent Enterprise Overview (P0 + P1)",
+  "tags": ["rag-agent", "java", "python", "ai"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "10s",
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "QA Requests Rate (by path & outcome)",
+      "gridPos": { "x": 0, "y": 0, "w": 12, "h": 8 },
+      "targets": [
+        { "expr": "sum by (path, outcome) (rate(rag_qa_requests_total[1m]))", "legendFormat": "{{path}} / {{outcome}}" }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Stage Latency P95 (End-to-End / Retrieval / Rerank / TTFT)",
+      "gridPos": { "x": 12, "y": 0, "w": 12, "h": 8 },
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.95, sum by (le, stage) (rate(rag_qa_stage_duration_seconds_bucket[5m])))",
+          "legendFormat": "java {{stage}} p95"
+        },
+        {
+          "expr": "histogram_quantile(0.95, sum by (le, stage) (rate(ai_stage_duration_seconds_bucket[5m])))",
+          "legendFormat": "py {{stage}} p95"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "LLM Circuit Breaker State & Failover Requests",
+      "gridPos": { "x": 0, "y": 8, "w": 12, "h": 8 },
+      "targets": [
+        { "expr": "resilience4j_circuitbreaker_state", "legendFormat": "java {{name}} {{state}}" },
+        { "expr": "ai_llm_circuit_state", "legendFormat": "py {{target}} state" },
+        {
+          "expr": "sum by (target, outcome) (rate(rag_llm_requests_total{fallback_used=\"true\"}[1m]))",
+          "legendFormat": "failover {{target}} {{outcome}}"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "HikariCP Active/Pending & Rerank Fail-soft Fallbacks",
+      "gridPos": { "x": 12, "y": 8, "w": 12, "h": 8 },
+      "targets": [
+        { "expr": "hikaricp_connections_active", "legendFormat": "hikari active" },
+        { "expr": "hikaricp_connections_pending", "legendFormat": "hikari pending" },
+        { "expr": "sum by (provider, reason) (rate(ai_rerank_fallback_total[5m]))", "legendFormat": "rerank fallback {{provider}}" }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Transactional Outbox Backlog & Delivery Outcomes",
+      "gridPos": { "x": 0, "y": 16, "w": 12, "h": 8 },
+      "targets": [
+        { "expr": "rag_outbox_pending_count", "legendFormat": "pending" },
+        { "expr": "rag_outbox_dead_count", "legendFormat": "dead (DLQ)" },
+        { "expr": "sum by (outcome) (rate(rag_outbox_events_total[5m]))", "legendFormat": "events {{outcome}}" }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Token Cost, Budget Actions, Guardrails & User Feedback",
+      "gridPos": { "x": 12, "y": 16, "w": 12, "h": 8 },
+      "targets": [
+        { "expr": "sum by (path, type) (rate(rag_llm_tokens_total[5m]))", "legendFormat": "tokens {{path}} {{type}}" },
+        { "expr": "sum by (action) (rate(rag_budget_events_total[5m]))", "legendFormat": "budget {{action}}" },
+        { "expr": "sum by (rule, action) (rate(rag_guardrail_events_total[5m]))", "legendFormat": "guardrail {{rule}}/{{action}}" },
+        { "expr": "sum by (rating) (rate(rag_feedback_total[5m]))", "legendFormat": "feedback {{rating}}" }
+      ]
+    }
+  ]
+}

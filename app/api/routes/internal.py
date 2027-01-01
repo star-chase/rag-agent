@@ -12,6 +12,7 @@ from __future__ import annotations
 import hmac
 import json
 import re
+import time
 
 from fastapi import APIRouter, Body, Depends, Header, HTTPException, Request, Response, status
 from fastapi.responses import StreamingResponse
@@ -34,6 +35,8 @@ from app.schemas.internal import (
     InternalRagSearchRequest,
     InternalRagSearchResponse,
     InternalSearchChunk,
+    InternalStageTimingsMs,
+    InternalTokenUsage,
 )
 from app.services import embedding_service, llm_service, query_rewrite_service, rag_service, rerank_service
 from app.services.ingest_service import process_document
@@ -137,9 +140,9 @@ async def internal_ingest_document(
 
     run_sync = data.sync if data.sync is not None else settings.celery_task_always_eager
     if run_sync:
-        logger.info("[req={}] internal sync ingest start doc_id={}", req_id, doc_id)
+        logger.info("[req={}] internal sync ingest start doc_id={} event_key={}", req_id, doc_id, data.event_key or "-")
         try:
-            await process_document(doc_id)
+            await process_document(doc_id, event_key=data.event_key)
         except Exception as exc:  # noqa: BLE001
             # process_document 已将文档状态标记为 failed 并记录 error_message，这里回读最新状态返回给业务层
             logger.warning("[req={}] internal sync ingest failed doc_id={}: {}", req_id, doc_id, exc)
@@ -156,9 +159,36 @@ async def internal_ingest_document(
                 error_message=refreshed.error_message,
             )
 
-    task = process_document_task.delay(doc_id)
+    # 消费端入口幂等：对带 event_key 的 Outbox 重试投递做 Redis NX 去重，避免重复入队 Celery
+    if data.event_key:
+        dedup_key = f"outbox:ingest:{data.event_key}"
+        try:
+            acquired = await get_redis().set(dedup_key, "1", nx=True, ex=3600)
+            if not acquired:
+                logger.info(
+                    "[req={}] internal async ingest duplicate event_key={} doc_id={}, skip enqueue",
+                    req_id,
+                    data.event_key,
+                    doc_id,
+                )
+                return InternalIngestResponse(
+                    document_id=doc_id,
+                    mode="async",
+                    status="already_queued",
+                    chunk_count=0,
+                )
+        except Exception as exc:  # noqa: BLE001 Redis 不可用时降级放行，由 Worker DB 状态机兜底幂等
+            logger.warning("[req={}] outbox redis dedup skipped: {}", req_id, exc)
+
+    task = process_document_task.delay(doc_id, request_id=req_id, event_key=data.event_key)
     response.status_code = status.HTTP_202_ACCEPTED
-    logger.info("[req={}] internal async ingest queued doc_id={} task_id={}", req_id, doc_id, task.id)
+    logger.info(
+        "[req={}] internal async ingest queued doc_id={} event_key={} task_id={}",
+        req_id,
+        doc_id,
+        data.event_key or "-",
+        task.id,
+    )
     return InternalIngestResponse(
         document_id=doc_id,
         mode="async",
@@ -284,6 +314,7 @@ async def internal_rag_ask(
 ) -> InternalRagAskResponse:
     """非流式纯计算 RAG 问答：短会话检索 → 释放 DB 连接 → LLM 生成。"""
     req_id = _request_id(request)
+    t_total_start = time.perf_counter()
     retrieval_query = (data.retrieval_query or data.question).strip()
     history_dicts = [turn.model_dump() for turn in data.history]
 
@@ -297,6 +328,7 @@ async def internal_rag_ask(
         )
 
     if not search_result.chunks:
+        total_ms = int((time.perf_counter() - t_total_start) * 1000)
         logger.info("[req={}] internal rag ask kb_id={} refused (no hits)", req_id, data.kb_id)
         return InternalRagAskResponse(
             answer=REFUSAL_TEXT,
@@ -304,24 +336,48 @@ async def internal_rag_ask(
             refused=True,
             rewrite_applied=search_result.rewrite_applied,
             rewritten_query=search_result.rewritten_query,
+            rerank_fallback=getattr(search_result, "rerank_fallback", False),
+            timings_ms=InternalStageTimingsMs(
+                retrieval_ms=getattr(search_result, "retrieval_ms", None),
+                rerank_ms=getattr(search_result, "rerank_ms", None),
+                total_ms=total_ms,
+            ),
         )
 
     sources = rag_service.format_sources(search_result.chunks)
     messages = rag_service.build_messages(data.question, search_result.chunks, history_dicts)
-    answer = await llm_service.chat(messages)
+    llm_res = await llm_service.chat_with_meta(messages, tier=data.model_tier)
+    total_ms = int((time.perf_counter() - t_total_start) * 1000)
     logger.info(
-        "[req={}] internal rag ask kb_id={} hits={} rewrite={}",
+        "[req={}] internal rag ask kb_id={} hits={} model={} fallback={} rewrite={}",
         req_id,
         data.kb_id,
         len(sources),
+        llm_res.model,
+        llm_res.fallback_used,
         search_result.rewrite_applied,
     )
+    usage_obj = (
+        InternalTokenUsage(**llm_res.usage.to_dict()) if llm_res.usage is not None else None
+    )
     return InternalRagAskResponse(
-        answer=answer,
+        answer=llm_res.content,
         sources=sources,
         refused=False,
         rewrite_applied=search_result.rewrite_applied,
         rewritten_query=search_result.rewritten_query,
+        model=llm_res.model,
+        model_target=llm_res.target,
+        fallback_used=llm_res.fallback_used,
+        rerank_fallback=getattr(search_result, "rerank_fallback", False),
+        usage=usage_obj,
+        timings_ms=InternalStageTimingsMs(
+            retrieval_ms=getattr(search_result, "retrieval_ms", None),
+            rerank_ms=getattr(search_result, "rerank_ms", None),
+            ttft_ms=llm_res.ttft_ms,
+            llm_ms=llm_res.total_ms,
+            total_ms=total_ms,
+        ),
     )
 
 
@@ -335,6 +391,7 @@ async def internal_rag_ask_stream(
 ) -> StreamingResponse:
     """流式纯计算 RAG 问答（SSE）：短会话检索释放 DB 连接后，流式推送 sources -> delta* -> done。"""
     req_id = _request_id(request)
+    t_total_start = time.perf_counter()
     retrieval_query = (data.retrieval_query or data.question).strip()
     history_dicts = [turn.model_dump() for turn in data.history]
 
@@ -352,6 +409,7 @@ async def internal_rag_ask_stream(
             )
 
         if not search_result.chunks:
+            total_ms = int((time.perf_counter() - t_total_start) * 1000)
             yield f"data: {json.dumps({'type': 'sources', 'sources': []}, ensure_ascii=False)}\n\n"
             yield f"data: {json.dumps({'type': 'delta', 'text': REFUSAL_TEXT}, ensure_ascii=False)}\n\n"
             done_payload = {
@@ -359,6 +417,12 @@ async def internal_rag_ask_stream(
                 "refused": True,
                 "rewrite_applied": search_result.rewrite_applied,
                 "rewritten_query": search_result.rewritten_query,
+                "rerank_fallback": getattr(search_result, "rerank_fallback", False),
+                "timings_ms": {
+                    "retrieval_ms": getattr(search_result, "retrieval_ms", None),
+                    "rerank_ms": getattr(search_result, "rerank_ms", None),
+                    "total_ms": total_ms,
+                },
             }
             yield f"data: {json.dumps(done_payload, ensure_ascii=False)}\n\n"
             return
@@ -370,8 +434,11 @@ async def internal_rag_ask_stream(
             return
         yield f"data: {json.dumps({'type': 'sources', 'sources': sources}, ensure_ascii=False)}\n\n"
 
+        stream_meta = llm_service.StreamMeta()
         try:
-            async for piece in llm_service.chat_stream(messages):
+            async for piece in llm_service.chat_stream_with_meta(
+                messages, tier=data.model_tier, meta=stream_meta
+            ):
                 if await request.is_disconnected():
                     logger.info("[req={}] internal rag stream client disconnected", req_id)
                     return
@@ -381,11 +448,24 @@ async def internal_rag_ask_stream(
             yield f"data: {json.dumps({'type': 'error', 'detail': '生成回答时出错'}, ensure_ascii=False)}\n\n"
             return
 
+        total_ms = int((time.perf_counter() - t_total_start) * 1000)
         done_payload = {
             "type": "done",
             "refused": False,
             "rewrite_applied": search_result.rewrite_applied,
             "rewritten_query": search_result.rewritten_query,
+            "model": stream_meta.model or None,
+            "model_target": stream_meta.target or None,
+            "fallback_used": stream_meta.fallback_used,
+            "rerank_fallback": getattr(search_result, "rerank_fallback", False),
+            "usage": stream_meta.usage.to_dict() if stream_meta.usage is not None else None,
+            "timings_ms": {
+                "retrieval_ms": getattr(search_result, "retrieval_ms", None),
+                "rerank_ms": getattr(search_result, "rerank_ms", None),
+                "ttft_ms": stream_meta.ttft_ms,
+                "llm_ms": stream_meta.total_ms,
+                "total_ms": total_ms,
+            },
         }
         yield f"data: {json.dumps(done_payload, ensure_ascii=False)}\n\n"
 

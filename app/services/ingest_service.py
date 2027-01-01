@@ -3,19 +3,22 @@
 刻意不用 LangChain/LlamaIndex，自己实现核心逻辑，便于讲清原理。
 """
 import re
+import time
 import uuid
 from collections.abc import Iterable
 from dataclasses import dataclass
 
 from loguru import logger
 from pypdf import PdfReader
-from sqlalchemy import delete
+from sqlalchemy import delete, update
 
 from app.config import settings
+from app.core.observability import AI_INGEST_DOCUMENTS, AI_INGEST_DURATION
 from app.core.storage import get_storage
 from app.db.models import Chunk, Document, ParentChunk
 from app.db.models.document import (
     DOC_STATUS_FAILED,
+    DOC_STATUS_PENDING,
     DOC_STATUS_PROCESSING,
     DOC_STATUS_READY,
 )
@@ -511,20 +514,61 @@ async def persist_document_chunks(
 
 # ---------- 主流程 ----------
 
-async def process_document(doc_id: int, session_factory=None) -> None:
-    """执行单篇文档的完整摄入流程（由 Celery worker 异步调用）。"""
+async def process_document(
+    doc_id: int,
+    session_factory=None,
+    *,
+    is_retry: bool = False,
+    is_final_attempt: bool = True,
+    event_key: str | None = None,
+    require_pending: bool = False,
+) -> None:
+    """执行单篇文档的完整摄入流程（由 Celery worker 异步调用）。
+
+    当携带 event_key（来自 Outbox / 异步派发）或显式 require_pending=True 时，启用消费端原子条件
+    状态机抢占（UPDATE ... WHERE status='pending'），保证重复投递严格幂等跳过。
+    """
     factory = session_factory or AsyncSessionLocal
     kb_id: int | None = None
+    t0 = time.perf_counter()
+    enforce_claim = require_pending or bool(event_key)
     async with factory() as db:
+        if enforce_claim:
+            allowed_from = (
+                (DOC_STATUS_PENDING, DOC_STATUS_PROCESSING, DOC_STATUS_FAILED)
+                if is_retry
+                else (DOC_STATUS_PENDING,)
+            )
+            claimed = await db.execute(
+                update(Document)
+                .where(Document.id == doc_id, Document.status.in_(allowed_from))
+                .values(status=DOC_STATUS_PROCESSING)
+            )
+            if (claimed.rowcount or 0) == 0:
+                existing = await db.get(Document, doc_id)
+                if existing is None:
+                    logger.warning("document {} not found, skip", doc_id)
+                    return
+                logger.info(
+                    "document {} status={} event_key={}, skip duplicate/stale ingest",
+                    doc_id,
+                    existing.status,
+                    event_key or "-",
+                )
+                AI_INGEST_DOCUMENTS.labels(status="skipped_duplicate").inc()
+                return
+            await db.commit()
+
         doc = await db.get(Document, doc_id)
         if doc is None:
             logger.warning("document {} not found, skip", doc_id)
             return
 
         try:
-            doc.status = DOC_STATUS_PROCESSING
-            await db.flush()
-            logger.info("start processing document {} ({})", doc.id, doc.filename)
+            if not enforce_claim:
+                doc.status = DOC_STATUS_PROCESSING
+                await db.flush()
+            logger.info("start processing document {} ({}) event_key={}", doc.id, doc.filename, event_key or "-")
 
             # 1. 下载原始文件
             storage = get_storage()
@@ -543,6 +587,8 @@ async def process_document(doc_id: int, session_factory=None) -> None:
             doc.error_message = None
             kb_id = doc.knowledge_base_id
             await db.commit()
+            AI_INGEST_DOCUMENTS.labels(status="ready").inc()
+            AI_INGEST_DURATION.observe(time.perf_counter() - t0)
             logger.info(
                 "document {} ready, {} chunks (strategy={})",
                 doc.id,
@@ -552,18 +598,22 @@ async def process_document(doc_id: int, session_factory=None) -> None:
         except Exception as exc:  # noqa: BLE001
             try:
                 await db.rollback()
-                failed_doc = await db.get(Document, doc_id)
-                if failed_doc is not None:
-                    failed_doc.status = DOC_STATUS_FAILED
-                    failed_doc.error_message = str(exc)[:1000]
-                    await db.commit()
+                if is_final_attempt:
+                    failed_doc = await db.get(Document, doc_id)
+                    if failed_doc is not None:
+                        failed_doc.status = DOC_STATUS_FAILED
+                        failed_doc.error_message = str(exc)[:1000]
+                        await db.commit()
+                    AI_INGEST_DOCUMENTS.labels(status="failed").inc()
+                else:
+                    AI_INGEST_DOCUMENTS.labels(status="retrying").inc()
             except Exception as mark_exc:  # noqa: BLE001 回滚或回写失败状态出错只记日志，不掩盖原始异常
                 logger.error("document {} mark failed error: {}", doc_id, mark_exc)
                 try:
                     await db.rollback()
                 except Exception:  # noqa: BLE001
                     pass
-            logger.error("document {} failed: {}", doc_id, exc)
+            logger.error("document {} failed (final={}): {}", doc_id, is_final_attempt, exc)
             raise
 
     if kb_id is not None:

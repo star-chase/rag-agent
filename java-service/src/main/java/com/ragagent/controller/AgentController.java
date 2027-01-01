@@ -36,8 +36,12 @@ public class AgentController {
 
     @PostMapping("/chat")
     @Operation(summary = "Agent 对话（非流式）")
-    public AgentChatResponse chat(@Valid @RequestBody AgentChatRequest request, @CurrentUser UserEntity user) {
-        return agentService.chat(user, request);
+    public AgentChatResponse chat(
+            @Valid @RequestBody AgentChatRequest request,
+            @CurrentUser UserEntity user,
+            HttpServletResponse response
+    ) {
+        return agentService.chat(user, request, response);
     }
 
     @PostMapping(value = "/chat-stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
@@ -49,7 +53,7 @@ public class AgentController {
     ) {
         response.setHeader("Cache-Control", "no-cache");
         response.setHeader("X-Accel-Buffering", "no");
-        return agentService.chatStream(user, request);
+        return agentService.chatStream(user, request, response);
     }
 
     @PostMapping("/actions/{actionToken}/confirm")

@@ -16,8 +16,12 @@ public final class InternalAiDtos {
 
     public record IngestRequest(
             Long userId,
-            Boolean sync
+            Boolean sync,
+            String eventKey
     ) {
+        public IngestRequest(Long userId, Boolean sync) {
+            this(userId, sync, null);
+        }
     }
 
     public record IngestResponse(
@@ -48,7 +52,34 @@ public final class InternalAiDtos {
             String question,
             String retrievalQuery,
             List<HistoryTurn> history,
-            Integer topK
+            Integer topK,
+            String modelTier
+    ) {
+        public RagAskRequest(
+                Long kbId,
+                Long userId,
+                String question,
+                String retrievalQuery,
+                List<HistoryTurn> history,
+                Integer topK
+        ) {
+            this(kbId, userId, question, retrievalQuery, history, topK, null);
+        }
+    }
+
+    public record TokenUsageMeta(
+            Integer promptTokens,
+            Integer completionTokens,
+            Integer totalTokens
+    ) {
+    }
+
+    public record StageTimingsMs(
+            Integer retrievalMs,
+            Integer rerankMs,
+            Integer ttftMs,
+            Integer llmMs,
+            Integer totalMs
     ) {
     }
 
@@ -57,8 +88,24 @@ public final class InternalAiDtos {
             List<Map<String, Object>> sources,
             boolean refused,
             boolean rewriteApplied,
-            String rewrittenQuery
+            String rewrittenQuery,
+            String model,
+            String modelTarget,
+            boolean fallbackUsed,
+            boolean rerankFallback,
+            TokenUsageMeta usage,
+            StageTimingsMs timingsMs
     ) {
+        public RagAskResponse(
+                String answer,
+                List<Map<String, Object>> sources,
+                boolean refused,
+                boolean rewriteApplied,
+                String rewrittenQuery
+        ) {
+            this(answer, sources, refused, rewriteApplied, rewrittenQuery,
+                    null, null, false, false, null, null);
+        }
     }
 
     /** 纯检索请求（不调 LLM），供 Agent 的 search_knowledge_base 工具使用。 */

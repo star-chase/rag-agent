@@ -1,0 +1,183 @@
+{
+  "generated_at": "2027-01-01T19:38:43+0800",
+  "scenarios": {
+    "full_503_outage": {
+      "baseline": {
+        "label": "baseline_no_failover",
+        "requests": 40,
+        "concurrency": 8,
+        "succeeded": 0,
+        "failed": 40,
+        "availability_pct": 0.0,
+        "failover_count": 0,
+        "p50_ms": 41.02,
+        "p95_ms": 52.98,
+        "p99_ms": 59.76,
+        "mean_ms": 41.39,
+        "wall_ms": 239.93,
+        "circuit_states": {
+          "primary": "closed"
+        },
+        "primary_upstream_stats": {
+          "total": 40,
+          "ok": 0,
+          "fault_injected": 40
+        },
+        "fallback_upstream_stats": {
+          "total": 0,
+          "ok": 0,
+          "fault_injected": 0
+        }
+      },
+      "resilient": {
+        "label": "resilient_cb_failover",
+        "requests": 40,
+        "concurrency": 8,
+        "succeeded": 40,
+        "failed": 0,
+        "availability_pct": 100.0,
+        "failover_count": 40,
+        "p50_ms": 43.98,
+        "p95_ms": 106.92,
+        "p99_ms": 114.48,
+        "mean_ms": 51.96,
+        "wall_ms": 294.04,
+        "circuit_states": {
+          "primary": "open",
+          "fallback": "closed"
+        },
+        "primary_upstream_stats": {
+          "total": 8,
+          "ok": 0,
+          "fault_injected": 8
+        },
+        "fallback_upstream_stats": {
+          "total": 40,
+          "ok": 40,
+          "fault_injected": 0
+        },
+        "recovery_probe": {
+          "recovered_primary_hits": 4,
+          "post_recovery_circuit_states": {
+            "primary": "closed",
+            "fallback": "closed"
+          }
+        }
+      }
+    },
+    "storm_429_50pct": {
+      "baseline": {
+        "label": "baseline_no_retry",
+        "requests": 40,
+        "concurrency": 8,
+        "succeeded": 21,
+        "failed": 19,
+        "availability_pct": 52.5,
+        "failover_count": 0,
+        "p50_ms": 33.9,
+        "p95_ms": 47.37,
+        "p99_ms": 54.3,
+        "mean_ms": 33.99,
+        "wall_ms": 198.76,
+        "circuit_states": {
+          "primary": "closed"
+        },
+        "primary_upstream_stats": {
+          "total": 40,
+          "ok": 21,
+          "fault_injected": 19
+        },
+        "fallback_upstream_stats": {
+          "total": 0,
+          "ok": 0,
+          "fault_injected": 0
+        }
+      },
+      "resilient": {
+        "label": "resilient_retry_failover",
+        "requests": 40,
+        "concurrency": 8,
+        "succeeded": 40,
+        "failed": 0,
+        "availability_pct": 100.0,
+        "failover_count": 36,
+        "p50_ms": 40.52,
+        "p95_ms": 120.16,
+        "p99_ms": 135.6,
+        "mean_ms": 47.17,
+        "wall_ms": 276.28,
+        "circuit_states": {
+          "primary": "open",
+          "fallback": "closed"
+        },
+        "primary_upstream_stats": {
+          "total": 8,
+          "ok": 4,
+          "fault_injected": 4
+        },
+        "fallback_upstream_stats": {
+          "total": 36,
+          "ok": 36,
+          "fault_injected": 0
+        }
+      }
+    },
+    "slow_hang_timeout": {
+      "baseline": {
+        "label": "baseline_hang_timeout",
+        "requests": 20,
+        "concurrency": 4,
+        "succeeded": 0,
+        "failed": 20,
+        "availability_pct": 0.0,
+        "failover_count": 0,
+        "p50_ms": 263.27,
+        "p95_ms": 268.1,
+        "p99_ms": 269.6,
+        "mean_ms": 262.46,
+        "wall_ms": 1340.57,
+        "circuit_states": {
+          "primary": "closed"
+        },
+        "primary_upstream_stats": {
+          "total": 20,
+          "ok": 16,
+          "fault_injected": 0
+        },
+        "fallback_upstream_stats": {
+          "total": 0,
+          "ok": 0,
+          "fault_injected": 0
+        }
+      },
+      "resilient": {
+        "label": "resilient_hang_cb_failover",
+        "requests": 20,
+        "concurrency": 4,
+        "succeeded": 20,
+        "failed": 0,
+        "availability_pct": 100.0,
+        "failover_count": 20,
+        "p50_ms": 27.18,
+        "p95_ms": 319.03,
+        "p99_ms": 330.73,
+        "mean_ms": 84.71,
+        "wall_ms": 437.66,
+        "circuit_states": {
+          "primary": "open",
+          "fallback": "closed"
+        },
+        "primary_upstream_stats": {
+          "total": 4,
+          "ok": 4,
+          "fault_injected": 0
+        },
+        "fallback_upstream_stats": {
+          "total": 20,
+          "ok": 20,
+          "fault_injected": 0
+        }
+      }
+    }
+  }
+}

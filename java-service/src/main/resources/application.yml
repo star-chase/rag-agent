@@ -76,7 +76,7 @@ rag:
     # 只从环境变量读取，不要把密钥写进任何文件
     api-key: ${AGENT_LLM_API_KEY:${DEEPSEEK_API_KEY:}}
     model: ${AGENT_LLM_MODEL:deepseek-flash}
-    temperature: 0.2
+    temperature: ${AGENT_LLM_TEMPERATURE:0.2}
     max-steps: ${AGENT_MAX_STEPS:6}
     max-tool-calls: ${AGENT_MAX_TOOL_CALLS:8}
     run-timeout-seconds: ${AGENT_RUN_TIMEOUT_SECONDS:90}
@@ -86,6 +86,67 @@ rag:
     history-messages: 6
     pending-action-ttl-minutes: 10
     daily-token-limit: ${AGENT_DAILY_TOKEN_LIMIT:0}
+    fallback:
+      enabled: ${AGENT_FALLBACK_ENABLED:true}
+      base-url: ${AGENT_FALLBACK_LLM_BASE_URL:${LLM_FALLBACK_BASE_URL:}}
+      api-key: ${AGENT_FALLBACK_LLM_API_KEY:${LLM_FALLBACK_API_KEY:}}
+      model: ${AGENT_FALLBACK_LLM_MODEL:${LLM_FALLBACK_MODEL:}}
+      temperature: ${AGENT_FALLBACK_LLM_TEMPERATURE:}
+    fast:
+      enabled: ${AGENT_FAST_ENABLED:true}
+      base-url: ${AGENT_FAST_LLM_BASE_URL:${LLM_FAST_BASE_URL:}}
+      api-key: ${AGENT_FAST_LLM_API_KEY:${LLM_FAST_API_KEY:}}
+      model: ${AGENT_FAST_LLM_MODEL:${LLM_FAST_MODEL:}}
+      temperature: ${AGENT_FAST_LLM_TEMPERATURE:}
+    resilience:
+      max-retries-per-target: ${AGENT_LLM_MAX_RETRIES:1}
+      base-backoff-ms: ${AGENT_LLM_BASE_BACKOFF_MS:250}
+      max-backoff-ms: ${AGENT_LLM_MAX_BACKOFF_MS:3000}
+      max-retry-after-ms: ${AGENT_LLM_MAX_RETRY_AFTER_MS:10000}
+      cb-sliding-window-size: ${AGENT_LLM_CB_WINDOW_SIZE:10}
+      cb-minimum-calls: ${AGENT_LLM_CB_MIN_CALLS:5}
+      cb-failure-rate-threshold: ${AGENT_LLM_CB_FAILURE_RATE:50}
+      cb-slow-call-rate-threshold: ${AGENT_LLM_CB_SLOW_CALL_RATE:80}
+      cb-slow-call-duration-ms: ${AGENT_LLM_CB_SLOW_CALL_MS:15000}
+      cb-wait-open-seconds: ${AGENT_LLM_CB_WAIT_OPEN_SECONDS:30}
+      cb-half-open-calls: ${AGENT_LLM_CB_HALF_OPEN_CALLS:3}
+      bulkhead-max-concurrent: ${AGENT_LLM_BULKHEAD_MAX_CONCURRENT:32}
+      bulkhead-max-wait-ms: ${AGENT_LLM_BULKHEAD_MAX_WAIT_MS:500}
+  observability:
+    metrics-require-internal-token: ${METRICS_REQUIRE_INTERNAL_TOKEN:}
+  outbox:
+    enabled: ${OUTBOX_ENABLED:true}
+    scheduler-enabled: ${OUTBOX_SCHEDULER_ENABLED:true}
+    poll-interval-ms: ${OUTBOX_POLL_INTERVAL_MS:2000}
+    batch-size: ${OUTBOX_BATCH_SIZE:20}
+    max-attempts: ${OUTBOX_MAX_ATTEMPTS:5}
+    base-backoff-seconds: ${OUTBOX_BASE_BACKOFF_SECONDS:5}
+    max-backoff-seconds: ${OUTBOX_MAX_BACKOFF_SECONDS:300}
+    stale-lock-seconds: ${OUTBOX_STALE_LOCK_SECONDS:60}
+  budget:
+    daily-token-limit: ${DAILY_TOKEN_LIMIT:0}
+    warn-ratio: ${BUDGET_WARN_RATIO:0.80}
+    exceed-action: ${BUDGET_EXCEED_ACTION:reject}
+    hard-limit-ratio: ${BUDGET_HARD_LIMIT_RATIO:1.50}
+    input-price-per-million-cny: ${BUDGET_INPUT_PRICE_PER_M:2.0}
+    output-price-per-million-cny: ${BUDGET_OUTPUT_PRICE_PER_M:8.0}
+  guardrail:
+    enabled: ${GUARDRAIL_ENABLED:true}
+    injection-mode: ${GUARDRAIL_INJECTION_MODE:observe}
+    pii-redaction-enabled: ${GUARDRAIL_PII_REDACTION_ENABLED:true}
+    citation-check-enabled: ${GUARDRAIL_CITATION_CHECK_ENABLED:true}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,prometheus
+  endpoint:
+    health:
+      show-details: when-authorized
+  metrics:
+    tags:
+      application: ${spring.application.name}
 
 logging:
   pattern:

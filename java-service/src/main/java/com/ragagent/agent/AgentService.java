@@ -2,6 +2,7 @@ package com.ragagent.agent;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.ragagent.agent.AgentRunResult.ToolCallRecord;
+import com.ragagent.agent.llm.LlmCallOptions;
 import com.ragagent.agent.llm.LlmClient;
 import com.ragagent.agent.llm.LlmMessage;
 import com.ragagent.agent.llm.LlmUsage;
@@ -19,13 +20,23 @@ import com.ragagent.entity.AgentRunEntity;
 import com.ragagent.entity.ConversationEntity;
 import com.ragagent.entity.KnowledgeBaseEntity;
 import com.ragagent.entity.MessageEntity;
+import com.ragagent.entity.QaTraceEntity;
 import com.ragagent.entity.UserEntity;
+import com.ragagent.governance.GuardrailService;
+import com.ragagent.governance.GuardrailService.InputInspection;
+import com.ragagent.governance.GuardrailService.OutputInspection;
+import com.ragagent.governance.TokenBudgetService;
+import com.ragagent.governance.TokenBudgetService.BudgetDecision;
 import com.ragagent.mapper.AgentRunMapper;
 import com.ragagent.mapper.MessageMapper;
+import com.ragagent.observability.QaTraceService;
+import com.ragagent.observability.RagMetrics;
+import com.ragagent.security.RequestIdFilter;
 import com.ragagent.service.ChatService;
 import com.ragagent.service.KnowledgeBaseService;
 import com.ragagent.service.RateLimitService;
 import jakarta.annotation.PreDestroy;
+import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
@@ -41,6 +52,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -70,6 +82,10 @@ public class AgentService {
     private final TransactionTemplate transactionTemplate;
     private final long streamTimeoutMs;
     private final ExecutorService streamExecutor = Executors.newVirtualThreadPerTaskExecutor();
+    private final QaTraceService qaTraceService;
+    private final RagMetrics ragMetrics;
+    private final TokenBudgetService tokenBudgetService;
+    private final GuardrailService guardrailService;
 
     public AgentService(
             AgentRunner agentRunner,
@@ -81,7 +97,11 @@ public class AgentService {
             MessageMapper messageMapper,
             AgentRunMapper agentRunMapper,
             TransactionTemplate transactionTemplate,
-            RagProperties ragProperties
+            RagProperties ragProperties,
+            ObjectProvider<QaTraceService> qaTraceServiceProvider,
+            ObjectProvider<RagMetrics> ragMetricsProvider,
+            ObjectProvider<TokenBudgetService> tokenBudgetServiceProvider,
+            ObjectProvider<GuardrailService> guardrailServiceProvider
     ) {
         this.agentRunner = agentRunner;
         this.agentProperties = agentProperties;
@@ -95,6 +115,10 @@ public class AgentService {
         this.streamTimeoutMs = Math.max(
                 ragProperties.getAi().getStreamTimeoutSeconds() * 1000L,
                 (agentProperties.getRunTimeoutSeconds() + 30L) * 1000L);
+        this.qaTraceService = qaTraceServiceProvider == null ? null : qaTraceServiceProvider.getIfAvailable();
+        this.ragMetrics = ragMetricsProvider == null ? null : ragMetricsProvider.getIfAvailable();
+        this.tokenBudgetService = tokenBudgetServiceProvider == null ? null : tokenBudgetServiceProvider.getIfAvailable();
+        this.guardrailService = guardrailServiceProvider == null ? null : guardrailServiceProvider.getIfAvailable();
     }
 
     @PreDestroy
@@ -103,10 +127,15 @@ public class AgentService {
     }
 
     public AgentChatResponse chat(UserEntity user, AgentChatRequest request) {
-        Prepared p = prepare(user, request);
+        return chat(user, request, null);
+    }
+
+    public AgentChatResponse chat(UserEntity user, AgentChatRequest request, HttpServletResponse response) {
+        Prepared p = prepare(user, request, response);
         try {
-            AgentRunResult result = agentRunner.run(p.messages(), p.ctx(), AgentListener.NOOP, () -> false);
-            Long messageId = finish(p, result);
+            AgentRunResult result = agentRunner.run(
+                    p.messages(), p.ctx(), AgentListener.NOOP, () -> false, new LlmCallOptions(p.budget().modelTier()));
+            Long messageId = finish(p, result, false);
             return toResponse(p, result, messageId);
         } catch (RuntimeException ex) {
             log.error("Agent run_id={} failed", p.runId(), ex);
@@ -116,8 +145,12 @@ public class AgentService {
     }
 
     public SseEmitter chatStream(UserEntity user, AgentChatRequest request) {
-        // 鉴权 / 限流 / 归属校验在建立 SSE 前同步完成，失败直接返回 HTTP 错误码
-        Prepared p = prepare(user, request);
+        return chatStream(user, request, null);
+    }
+
+    public SseEmitter chatStream(UserEntity user, AgentChatRequest request, HttpServletResponse response) {
+        // 鉴权 / 限流 / 归属校验 / 预算 / 输入护栏在建立 SSE 前同步完成，失败直接返回 HTTP 错误码
+        Prepared p = prepare(user, request, response);
         SseEmitter emitter = new SseEmitter(streamTimeoutMs);
         AtomicBoolean closed = new AtomicBoolean(false);
         emitter.onCompletion(() -> closed.set(true));
@@ -176,8 +209,9 @@ public class AgentService {
                         return true;
                     }
                 };
-                AgentRunResult result = agentRunner.run(p.messages(), p.ctx(), listener, closed::get);
-                Long messageId = finish(p, result);
+                AgentRunResult result = agentRunner.run(
+                        p.messages(), p.ctx(), listener, closed::get, new LlmCallOptions(p.budget().modelTier()));
+                Long messageId = finish(p, result, true);
                 if (result.fallback() && result.answer() != null) {
                     // 兜底文案没有经过 LLM 流式输出，这里补发一次
                     Map<String, Object> e = event("delta", "text", result.answer());
@@ -220,13 +254,18 @@ public class AgentService {
         return AgentRunOut.from(run);
     }
 
-    private Prepared prepare(UserEntity user, AgentChatRequest request) {
+    private Prepared prepare(UserEntity user, AgentChatRequest request, HttpServletResponse response) {
         if (!agentProperties.isConfigured()) {
             throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "Agent 未启用或未配置模型密钥");
         }
         rateLimitService.checkRateLimit(user.getId());
-        checkDailyTokenBudget(user.getId());
+        BudgetDecision budget = evaluateDailyTokenBudget(user.getId(), response);
         String question = request.message().trim();
+        InputInspection inputCheck = guardrailService != null
+                ? guardrailService.enforceInput(question)
+                : new InputInspection(question, List.of(), false, false);
+        String sanitizedQuestion = inputCheck.sanitizedQuestion();
+
         Prepared prepared = transactionTemplate.execute(status -> {
             ConversationEntity conv = chatService.requireOwnedConversation(request.conversationId(), user.getId());
             KnowledgeBaseEntity kb = conv.getKnowledgeBaseId() == null
@@ -239,7 +278,7 @@ public class AgentService {
             run.setUserId(user.getId());
             run.setConversationId(conv.getId());
             run.setStatus(AgentRunEntity.STATUS_RUNNING);
-            run.setQuestion(question);
+            run.setQuestion(sanitizedQuestion);
             run.setModel(llmClient.modelName());
             run.setSteps(0);
             run.setLlmCalls(0);
@@ -257,10 +296,20 @@ public class AgentService {
                     }
                 }
             }
-            messages.add(LlmMessage.user(question));
+            messages.add(LlmMessage.user(sanitizedQuestion));
             ToolContext ctx = new ToolContext(user.getId(), conv.getId(), kb == null ? null : kb.getId(),
                     run.getId(), userMsg.getId());
-            return new Prepared(run.getId(), conv.getId(), ctx, List.copyOf(messages));
+            String requestId = MDC.get(RequestIdFilter.MDC_KEY);
+            return new Prepared(
+                    run.getId(),
+                    conv.getId(),
+                    requestId == null || requestId.isBlank() ? "-" : requestId,
+                    sanitizedQuestion,
+                    inputCheck.flags(),
+                    budget,
+                    ctx,
+                    List.copyOf(messages)
+            );
         });
         if (prepared == null) {
             throw ApiException.notFound("会话不存在");
@@ -268,17 +317,30 @@ public class AgentService {
         return prepared;
     }
 
-    /** 每用户每日 token 预算（rag.agent.daily-token-limit，<=0 关闭）；按 agent_runs.total_tokens 当日累计。 */
-    void checkDailyTokenBudget(Long userId) {
+    /** 统一每日 token 预算检查（支持 80% 告警头与 100% 降级/限流）。 */
+    BudgetDecision evaluateDailyTokenBudget(Long userId, HttpServletResponse response) {
+        if (tokenBudgetService != null) {
+            BudgetDecision decision = tokenBudgetService.evaluateAndEnforce(userId);
+            if (response != null) {
+                if (decision.warning()) {
+                    response.setHeader(TokenBudgetService.HEADER_BUDGET_WARNING, "true");
+                }
+                if (decision.degraded()) {
+                    response.setHeader(TokenBudgetService.HEADER_BUDGET_DEGRADED, "true");
+                }
+            }
+            return decision;
+        }
         long limit = agentProperties.getDailyTokenLimit();
         if (limit <= 0) {
-            return;
+            return BudgetDecision.unlimited();
         }
         OffsetDateTime since = LocalDate.now().atStartOfDay(ZoneId.systemDefault()).toOffsetDateTime();
         long used = agentRunMapper.sumTotalTokensSince(userId, since);
         if (used >= limit) {
             throw new ApiException(HttpStatus.TOO_MANY_REQUESTS, "今日智能助手额度已用完，请明天再试");
         }
+        return BudgetDecision.unlimited();
     }
 
     static String systemPrompt(KnowledgeBaseEntity kb) {
@@ -298,12 +360,18 @@ public class AgentService {
                 """.formatted(kbLine);
     }
 
-    private Long finish(Prepared p, AgentRunResult result) {
+    private Long finish(Prepared p, AgentRunResult result, boolean stream) {
+        String effectiveModel = (result.modelUsed() != null && !result.modelUsed().isBlank())
+                ? result.modelUsed()
+                : llmClient.modelName();
         // 先独立短事务持久化 agent_runs 观测与 token 用量：即使会话在运行期间被并发删除，观测与预算计费也不回滚
         transactionTemplate.executeWithoutResult(status -> {
             AgentRunEntity run = new AgentRunEntity();
             run.setId(p.runId());
             run.setStatus(result.status());
+            if (result.modelUsed() != null && !result.modelUsed().isBlank()) {
+                run.setModel(result.modelUsed());
+            }
             run.setSteps(result.steps());
             run.setLlmCalls(result.llmCalls());
             run.setToolCalls(result.toolCalls().stream().map(AgentService::recordView).toList());
@@ -318,21 +386,70 @@ public class AgentService {
             agentRunMapper.updateById(run);
         });
         Long messageId = null;
+        List<Map<String, Object>> sources = p.ctx().sources();
         // 兜底文案（超时/失败/超步数）不落库：否则下一轮会被当作 assistant 历史再喂给模型
         boolean persistAnswer = !"cancelled".equals(result.status()) && !result.fallback()
                 && result.answer() != null && !result.answer().isBlank();
+        boolean convStillExists = true;
         if (persistAnswer) {
-            List<Map<String, Object>> sources = p.ctx().sources();
             try {
                 messageId = transactionTemplate.execute(status ->
                         saveMessage(p.convId(), "assistant", result.answer(), sources.isEmpty() ? null : sources).getId());
             } catch (DataIntegrityViolationException ex) {
-                // 会话在 Agent 运行期间被并发删除时外键违例：忽略消息落库，保留已提交的 agent_runs 记录
+                // 会话在 Agent 运行期间被并发删除时外键违例：忽略消息落库，保留已提交的 agent_runs 与 qa_traces 记录
+                convStillExists = false;
                 log.warn("Conversation {} removed during agent run {}, skip persisting assistant message",
                         p.convId(), p.runId());
             }
         }
         LlmUsage usage = result.usage();
+        OutputInspection outCheck = (!result.fallback() && result.answer() != null && guardrailService != null)
+                ? guardrailService.inspectOutput(result.answer(), sources.size())
+                : new OutputInspection(true, List.of());
+        if (qaTraceService != null) {
+            QaTraceEntity trace = new QaTraceEntity();
+            trace.setRequestId(p.requestId());
+            trace.setUserId(p.ctx().userId());
+            trace.setConversationId(convStillExists ? p.convId() : null);
+            trace.setMessageId(messageId);
+            trace.setKnowledgeBaseId(p.ctx().knowledgeBaseId());
+            trace.setAgentRunId(p.runId());
+            trace.setPath(QaTraceEntity.PATH_AGENT);
+            trace.setQuestion(p.question());
+            trace.setRetrievedChunks(sources.isEmpty() ? null : sources);
+            trace.setAnswerPreview(QaTraceService.preview(result.answer()));
+            trace.setModel(effectiveModel);
+            trace.setModelTarget(result.fallbackUsed() ? "fallback" : p.budget().modelTier().wireValue());
+            trace.setFallbackUsed(result.fallbackUsed());
+            trace.setCached(false);
+            trace.setRefused(false);
+            trace.setRerankFallback(false);
+            if (usage != null) {
+                trace.setPromptTokens(usage.promptTokens());
+                trace.setCompletionTokens(usage.completionTokens());
+                trace.setTotalTokens(usage.totalTokens());
+            }
+            trace.setTotalMs((int) Math.min(Integer.MAX_VALUE, result.latencyMs()));
+            trace.setGuardrailFlags(GuardrailService.mergeFlags(p.inputFlags(), outCheck.flags()));
+            trace.setCitationValid(outCheck.citationValid());
+            trace.setErrorCode(result.errorCode());
+            qaTraceService.recordQuietly(trace);
+        }
+        if (tokenBudgetService != null && usage != null) {
+            tokenBudgetService.recordTokens(p.ctx().userId(), usage.totalTokens());
+        }
+        if (ragMetrics != null) {
+            ragMetrics.recordQaRequest(QaTraceEntity.PATH_AGENT, result.status(), stream);
+            ragMetrics.recordStageDurationMs("end_to_end", QaTraceEntity.PATH_AGENT, result.latencyMs());
+            if (usage != null) {
+                ragMetrics.recordTokens(
+                        QaTraceEntity.PATH_AGENT,
+                        effectiveModel,
+                        usage.promptTokens(),
+                        usage.completionTokens()
+                );
+            }
+        }
         log.info("Agent run_id={} status={} steps={} tool_calls={} latency_ms={} total_tokens={}",
                 p.runId(), result.status(), result.steps(), result.toolCalls().size(), result.latencyMs(),
                 usage == null ? null : usage.totalTokens());
@@ -399,7 +516,16 @@ public class AgentService {
         }
     }
 
-    private record Prepared(Long runId, Long convId, ToolContext ctx, List<LlmMessage> messages) {
+    private record Prepared(
+            Long runId,
+            Long convId,
+            String requestId,
+            String question,
+            List<Map<String, Object>> inputFlags,
+            BudgetDecision budget,
+            ToolContext ctx,
+            List<LlmMessage> messages
+    ) {
     }
 
     /** 线程安全的 SSE 发送：客户端断开后标记 closed，Agent 循环在下一步检查时停止。 */

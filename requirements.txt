@@ -17,6 +17,7 @@ pypdf>=4.3
 python-multipart>=0.0.9
 pgvector>=0.3
 loguru>=0.7
+prometheus-client>=0.21
 python-dotenv>=1.0
 pytest>=8.3
 pytest-asyncio>=0.24

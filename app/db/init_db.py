@@ -11,12 +11,18 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from app.config import settings
 from app.db.base import Base
 from app.db.models import (  # noqa: F401  确保模型注册
+    AgentPendingAction,
+    AgentRun,
+    AuditLog,
     Chunk,
     Conversation,
     Document,
     KnowledgeBase,
     Message,
+    MessageFeedback,
+    OutboxEvent,
     ParentChunk,
+    QaTrace,
     User,
 )
 from app.db.session import AsyncSessionLocal, engine

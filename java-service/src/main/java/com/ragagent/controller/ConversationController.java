@@ -63,9 +63,10 @@ public class ConversationController {
     public AskResponse ask(
             @PathVariable Long convId,
             @Valid @RequestBody AskRequest request,
-            @CurrentUser UserEntity user
+            @CurrentUser UserEntity user,
+            HttpServletResponse response
     ) {
-        return chatService.ask(user, convId, request.question());
+        return chatService.ask(user, convId, request.question(), response);
     }
 
     @PostMapping(value = "/{convId}/ask-stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
@@ -78,7 +79,7 @@ public class ConversationController {
     ) {
         response.setHeader("Cache-Control", "no-cache");
         response.setHeader("X-Accel-Buffering", "no");
-        return chatService.askStream(user, convId, request.question());
+        return chatService.askStream(user, convId, request.question(), response);
     }
 
     @DeleteMapping("/{convId}")

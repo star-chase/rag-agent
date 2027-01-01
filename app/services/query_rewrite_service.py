@@ -102,7 +102,7 @@ async def _llm_rewrite(query: str) -> str | None:
         {"role": "system", "content": _REWRITE_SYSTEM_PROMPT},
         {"role": "user", "content": f"原问题：{query}"},
     ]
-    raw = await llm_service.chat(messages, temperature=0)
+    raw = await llm_service.chat(messages, temperature=0, tier="fast")
     return parse_and_validate_rewrite(query, raw)
 
 
@@ -194,7 +194,7 @@ async def _llm_contextualize(question: str, history: list[dict]) -> str | None:
         {"role": "system", "content": _CONTEXTUALIZE_SYSTEM_PROMPT},
         {"role": "user", "content": f"最近对话：\n{turns}\n\n最新问题：{question}"},
     ]
-    raw = await llm_service.chat(messages, temperature=0)
+    raw = await llm_service.chat(messages, temperature=0, tier="fast")
     return parse_and_validate_contextualized(question, raw)
 
 

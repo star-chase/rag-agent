@@ -17,6 +17,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.ragagent.config.RagProperties;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import okhttp3.mockwebserver.MockResponse;
@@ -54,6 +55,9 @@ class RagApiIntegrationTest {
 
     @Autowired
     private ObjectMapper objectMapper;
+
+    @Autowired
+    private RagProperties ragProperties;
 
     @MockitoBean
     private StringRedisTemplate redisTemplate;
@@ -307,22 +311,29 @@ class RagApiIntegrationTest {
                 .andReturn();
         long kbId = objectMapper.readTree(kbRes.getResponse().getContentAsString()).get("id").asLong();
 
-        // N10: 上游摄入调度失败时，不返回 502，而是返回 202 + status=failed，防止用户重传产生重复文档
-        mockAiServer.enqueue(new MockResponse()
-                .setResponseCode(500)
-                .setHeader("Content-Type", "application/json")
-                .setBody("{\"detail\":\"broker temporarily down\"}"));
+        // N10 + P1-1 Outbox DLQ：耗尽最大派发次数（maxAttempts=1）进入死信队列并原子补偿为 failed（返回 202），防止用户重传产生重复文档
+        int oldMaxAttempts = ragProperties.getOutbox().getMaxAttempts();
+        ragProperties.getOutbox().setMaxAttempts(1);
+        MvcResult uploadRes;
+        try {
+            mockAiServer.enqueue(new MockResponse()
+                    .setResponseCode(500)
+                    .setHeader("Content-Type", "application/json")
+                    .setBody("{\"detail\":\"broker temporarily down\"}"));
 
-        MockMultipartFile mdFile = new MockMultipartFile(
-                "file", "retry-doc.md", "text/markdown", "# 重试测试\n内容。".getBytes(StandardCharsets.UTF_8)
-        );
-        MvcResult uploadRes = mockMvc.perform(multipart("/api/v1/knowledge-bases/" + kbId + "/documents")
-                        .file(mdFile)
-                        .header(HttpHeaders.AUTHORIZATION, tokenA))
-                .andExpect(status().isAccepted())
-                .andExpect(jsonPath("$.status").value("failed"))
-                .andExpect(jsonPath("$.error_message").isNotEmpty())
-                .andReturn();
+            MockMultipartFile mdFile = new MockMultipartFile(
+                    "file", "retry-doc.md", "text/markdown", "# 重试测试\n内容。".getBytes(StandardCharsets.UTF_8)
+            );
+            uploadRes = mockMvc.perform(multipart("/api/v1/knowledge-bases/" + kbId + "/documents")
+                            .file(mdFile)
+                            .header(HttpHeaders.AUTHORIZATION, tokenA))
+                    .andExpect(status().isAccepted())
+                    .andExpect(jsonPath("$.status").value("failed"))
+                    .andExpect(jsonPath("$.error_message").isNotEmpty())
+                    .andReturn();
+        } finally {
+            ragProperties.getOutbox().setMaxAttempts(oldMaxAttempts);
+        }
         long docId = objectMapper.readTree(uploadRes.getResponse().getContentAsString()).get("id").asLong();
 
         // 跨租户重试返回 404

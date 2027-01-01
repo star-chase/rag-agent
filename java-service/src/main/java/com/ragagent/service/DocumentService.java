@@ -10,8 +10,12 @@ import com.ragagent.dto.DocumentDtos.DocumentStatusOut;
 import com.ragagent.dto.InternalAiDtos.IngestResponse;
 import com.ragagent.entity.DocumentEntity;
 import com.ragagent.entity.KnowledgeBaseEntity;
+import com.ragagent.entity.OutboxEventEntity;
 import com.ragagent.mapper.ChunkMapper;
 import com.ragagent.mapper.DocumentMapper;
+import com.ragagent.outbox.OutboxRelayService;
+import com.ragagent.outbox.OutboxRelayService.DispatchOutcome;
+import com.ragagent.outbox.OutboxService;
 import com.ragagent.storage.StorageService;
 import java.io.IOException;
 import java.util.ArrayList;
@@ -21,6 +25,7 @@ import java.util.Map;
 import java.util.function.Consumer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -39,6 +44,8 @@ public class DocumentService {
     private final PythonAiClient pythonAiClient;
     private final QaCacheService qaCacheService;
     private final TransactionTemplate transactionTemplate;
+    private final OutboxService outboxService;
+    private final OutboxRelayService outboxRelayService;
 
     public DocumentService(
             KnowledgeBaseService knowledgeBaseService,
@@ -49,6 +56,31 @@ public class DocumentService {
             QaCacheService qaCacheService,
             TransactionTemplate transactionTemplate
     ) {
+        this(
+                knowledgeBaseService,
+                documentMapper,
+                chunkMapper,
+                storageService,
+                pythonAiClient,
+                qaCacheService,
+                transactionTemplate,
+                null,
+                null
+        );
+    }
+
+    @Autowired
+    public DocumentService(
+            KnowledgeBaseService knowledgeBaseService,
+            DocumentMapper documentMapper,
+            ChunkMapper chunkMapper,
+            StorageService storageService,
+            PythonAiClient pythonAiClient,
+            QaCacheService qaCacheService,
+            TransactionTemplate transactionTemplate,
+            OutboxService outboxService,
+            OutboxRelayService outboxRelayService
+    ) {
         this.knowledgeBaseService = knowledgeBaseService;
         this.documentMapper = documentMapper;
         this.chunkMapper = chunkMapper;
@@ -56,6 +88,8 @@ public class DocumentService {
         this.pythonAiClient = pythonAiClient;
         this.qaCacheService = qaCacheService;
         this.transactionTemplate = transactionTemplate;
+        this.outboxService = outboxService;
+        this.outboxRelayService = outboxRelayService;
     }
 
     public DocumentOut upload(Long kbId, Long ownerId, MultipartFile file) {
@@ -88,11 +122,13 @@ public class DocumentService {
         String storageKey = StorageService.makeStorageKey(kb.getId(), filename);
         storageService.upload(storageKey, data, file.getContentType());
 
-        // 短事务先落库并提交，确保下游 Python / Celery Worker 立即可见该文档记录；
+        // 短事务内原子写入 documents(pending) + outbox_events(pending)，彻底消除提交后进程崩溃丢任务的窗口；
         // 若 DB 落库或提交失败，立即清理已写入对象存储的文件，防止留下孤儿文件。
-        DocumentEntity doc;
+        record CreatedDoc(DocumentEntity doc, Long outboxEventId) {
+        }
+        CreatedDoc created;
         try {
-            doc = transactionTemplate.execute(status -> {
+            created = transactionTemplate.execute(status -> {
                 DocumentEntity entity = new DocumentEntity();
                 entity.setKnowledgeBaseId(kb.getId());
                 entity.setFilename(filename);
@@ -102,9 +138,12 @@ public class DocumentService {
                 entity.setStatus(DocumentEntity.STATUS_PENDING);
                 entity.setChunkCount(0);
                 documentMapper.insert(entity);
-                return entity;
+                Long outboxId = outboxService != null
+                        ? outboxService.enqueueDocumentIngest(entity.getId(), ownerId, null, "upload", null).getId()
+                        : null;
+                return new CreatedDoc(entity, outboxId);
             });
-            if (doc == null || doc.getId() == null) {
+            if (created == null || created.doc() == null || created.doc().getId() == null) {
                 throw new IllegalStateException("创建文档记录失败");
             }
         } catch (RuntimeException ex) {
@@ -112,7 +151,10 @@ public class DocumentService {
             throw ex;
         }
 
-        return DocumentOut.from(dispatchIngestAndResolve(doc, ownerId));
+        if (outboxRelayService == null || created.outboxEventId() == null) {
+            return DocumentOut.from(dispatchIngestAndResolve(created.doc(), ownerId));
+        }
+        return DocumentOut.from(dispatchOutboxAndResolve(created.doc(), created.outboxEventId()));
     }
 
     public DocumentOut retryIngest(Long docId, Long ownerId) {
@@ -120,16 +162,42 @@ public class DocumentService {
         if (!DocumentEntity.STATUS_FAILED.equals(doc.getStatus())) {
             throw ApiException.conflict("仅失败状态的文档支持重试摄入");
         }
-        // 条件更新抢占：与 Agent 确认路径并发时，只有 UPDATE ... WHERE status='failed' 命中 1 行的一方触发摄入
-        int won = documentMapper.markPendingIfFailed(doc.getId());
-        if (won == 0) {
-            throw ApiException.conflict("仅失败状态的文档支持重试摄入");
+        record RetryOutcome(DocumentEntity doc, Long outboxEventId) {
         }
-        DocumentEntity reset = documentMapper.selectById(doc.getId());
-        if (reset == null) {
+        // 同事务执行条件更新抢占 + 写入 Outbox 事件，确保与 Agent 确认竞态时只有唯一赢家生成投递事件
+        RetryOutcome outcome = transactionTemplate.execute(status -> {
+            int won = documentMapper.markPendingIfFailed(doc.getId());
+            if (won == 0) {
+                throw ApiException.conflict("仅失败状态的文档支持重试摄入");
+            }
+            DocumentEntity reset = documentMapper.selectById(doc.getId());
+            if (reset == null) {
+                throw ApiException.notFound("文档不存在");
+            }
+            Long outboxId = outboxService != null
+                    ? outboxService.enqueueDocumentIngest(reset.getId(), ownerId, null, "retry", null).getId()
+                    : null;
+            return new RetryOutcome(reset, outboxId);
+        });
+        if (outcome == null) {
             throw ApiException.notFound("文档不存在");
         }
-        return DocumentOut.from(dispatchIngestAndResolve(reset, ownerId));
+        if (outboxRelayService == null || outcome.outboxEventId() == null) {
+            return DocumentOut.from(dispatchIngestAndResolve(outcome.doc(), ownerId));
+        }
+        return DocumentOut.from(dispatchOutboxAndResolve(outcome.doc(), outcome.outboxEventId()));
+    }
+
+    public DocumentEntity dispatchOutboxAndResolve(DocumentEntity doc, Long outboxEventId) {
+        DispatchOutcome result = outboxRelayService.dispatchNow(outboxEventId);
+        if (result.deadLettered() || (result.ingestResponse() != null
+                && "sync".equalsIgnoreCase(result.ingestResponse().mode()))) {
+            DocumentEntity refreshed = documentMapper.selectById(doc.getId());
+            if (refreshed != null) {
+                return refreshed;
+            }
+        }
+        return doc;
     }
 
     /** 触发摄入后的结果：dispatched=false 表示调用 Python 派发本身失败并已补偿回 failed。 */

@@ -19,6 +19,19 @@ public interface LlmClient {
      */
     LlmResponse chat(List<LlmMessage> messages, List<LlmToolSpec> tools, Duration timeout, Consumer<String> onDelta);
 
-    /** 运行记录里写的模型名。 */
+    /**
+     * 带路由选项（如 PRIMARY / FAST 档位）的 Chat Completions 调用；默认回落到 4 参方法保持向后兼容。
+     */
+    default LlmResponse chat(
+            List<LlmMessage> messages,
+            List<LlmToolSpec> tools,
+            Duration timeout,
+            Consumer<String> onDelta,
+            LlmCallOptions options
+    ) {
+        return chat(messages, tools, timeout, onDelta);
+    }
+
+    /** 运行记录里写的默认主模型名。 */
     String modelName();
 }

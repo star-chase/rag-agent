@@ -3,6 +3,7 @@ package com.ragagent.agent;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.ragagent.agent.AgentRunResult.ToolCallRecord;
+import com.ragagent.agent.llm.LlmCallOptions;
 import com.ragagent.agent.llm.LlmClient;
 import com.ragagent.agent.llm.LlmException;
 import com.ragagent.agent.llm.LlmMessage;
@@ -80,8 +81,14 @@ public class AgentRunner {
 
     public AgentRunResult run(List<LlmMessage> initialMessages, ToolContext ctx, AgentListener listener,
                               BooleanSupplier cancelled) {
+        return run(initialMessages, ctx, listener, cancelled, LlmCallOptions.primary());
+    }
+
+    public AgentRunResult run(List<LlmMessage> initialMessages, ToolContext ctx, AgentListener listener,
+                              BooleanSupplier cancelled, LlmCallOptions llmOptions) {
         AgentListener l = listener == null ? AgentListener.NOOP : listener;
         BooleanSupplier isCancelled = cancelled == null ? () -> false : cancelled;
+        LlmCallOptions callOptions = llmOptions == null ? LlmCallOptions.primary() : llmOptions;
         long start = System.nanoTime();
         long deadline = start + TimeUnit.SECONDS.toNanos(properties.getRunTimeoutSeconds());
         List<LlmMessage> messages = new ArrayList<>(initialMessages);
@@ -114,8 +121,16 @@ public class AgentRunner {
                     TimeUnit.SECONDS.toNanos(properties.getLlmTimeoutSeconds())));
             LlmResponse resp;
             try {
-                resp = llmClient.chat(callMessages, specs, llmTimeout, l.streaming() ? l::onDelta : null);
+                resp = callOptions.tier() == LlmCallOptions.ModelTier.PRIMARY
+                        ? llmClient.chat(callMessages, specs, llmTimeout, l.streaming() ? l::onDelta : null)
+                        : llmClient.chat(callMessages, specs, llmTimeout, l.streaming() ? l::onDelta : null, callOptions);
                 st.llmCalls++;
+                if (resp.modelUsed() != null && !resp.modelUsed().isBlank()) {
+                    st.modelUsed = resp.modelUsed();
+                }
+                if (resp.fallbackUsed()) {
+                    st.fallbackUsed = true;
+                }
             } catch (LlmException ex) {
                 st.llmFailures++;
                 log.warn("Agent run_id={} step={} LLM failed: {} {}", ctx.runId(), st.steps, ex.getCode(), ex.getMessage());
@@ -307,6 +322,8 @@ public class AgentRunner {
         int llmCalls;
         int llmFailures;
         int toolCallCount;
+        String modelUsed;
+        boolean fallbackUsed;
 
         RunState(long start) {
             this.start = start;
@@ -315,7 +332,7 @@ public class AgentRunner {
         AgentRunResult result(String status, String answer, boolean fallback, String errorCode) {
             long latency = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
             return new AgentRunResult(status, answer, fallback, steps, llmCalls, llmFailures, List.copyOf(records),
-                    usage, latency, errorCode);
+                    usage, latency, errorCode, modelUsed, fallbackUsed);
         }
     }
 

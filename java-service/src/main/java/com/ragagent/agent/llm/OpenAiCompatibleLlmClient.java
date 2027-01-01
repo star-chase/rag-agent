@@ -5,67 +5,108 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.ragagent.config.AgentProperties;
-import jakarta.annotation.PreDestroy;
 import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
+import java.net.http.HttpHeaders;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.ZonedDateTime;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Locale;
 import java.util.TreeMap;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 import java.util.stream.Stream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.stereotype.Component;
 
 /**
- * 手写的 OpenAI 兼容 Chat Completions 客户端（function calling + 可选 SSE 流式）。
+ * 手写的 OpenAI 兼容 Chat Completions 单节点执行器（function calling + 可选 SSE 流式）。
  *
- * <p>只依赖 JDK HttpClient + Jackson：请求/响应都用 JsonNode 显式构造，
- * 不受全局 SNAKE_CASE 命名策略影响；日志中从不输出请求头与 api-key。
+ * <p>只依赖 JDK HttpClient + Jackson：请求/响应都用 JsonNode 显式构造，不受全局 SNAKE_CASE 命名策略影响；
+ * 日志中从不输出请求头与 api-key。Spring 容器内由 {@link ResilientRoutingLlmClient} 统一包装为唯一 {@link LlmClient} Bean。
  */
-@Component
-public class OpenAiCompatibleLlmClient implements LlmClient {
+public class OpenAiCompatibleLlmClient implements LlmClient, AutoCloseable {
 
     private static final Logger log = LoggerFactory.getLogger(OpenAiCompatibleLlmClient.class);
     private static final ObjectMapper JSON = new ObjectMapper();
     private static final long ERROR_PREVIEW_MAX_NANOS = TimeUnit.SECONDS.toNanos(3);
+    private static final long MAX_PARSED_RETRY_AFTER_MS = 60_000L;
 
-    private final AgentProperties properties;
-    private final HttpClient httpClient;
-    private final ExecutorService streamReaders = Executors.newVirtualThreadPerTaskExecutor();
-
-    public OpenAiCompatibleLlmClient(AgentProperties properties) {
-        this.properties = properties;
-        this.httpClient = HttpClient.newBuilder()
-                .version(HttpClient.Version.HTTP_1_1)
-                .connectTimeout(Duration.ofSeconds(properties.getConnectTimeoutSeconds()))
-                .build();
+    public record EndpointConfig(
+            String name,
+            String baseUrl,
+            String apiKey,
+            String model,
+            double temperature
+    ) {
     }
 
-    @PreDestroy
-    void shutdown() {
-        streamReaders.shutdownNow();
-        httpClient.close();
+    private final EndpointConfig endpoint;
+    private final HttpClient httpClient;
+    private final ExecutorService streamReaders;
+    private final boolean ownsResources;
+
+    public OpenAiCompatibleLlmClient(AgentProperties properties) {
+        this(
+                new EndpointConfig(
+                        "primary",
+                        properties.getBaseUrl(),
+                        properties.getApiKey(),
+                        properties.getModel(),
+                        properties.getTemperature()
+                ),
+                HttpClient.newBuilder()
+                        .version(HttpClient.Version.HTTP_1_1)
+                        .connectTimeout(Duration.ofSeconds(properties.getConnectTimeoutSeconds()))
+                        .build(),
+                Executors.newVirtualThreadPerTaskExecutor(),
+                true
+        );
+    }
+
+    public OpenAiCompatibleLlmClient(
+            EndpointConfig endpoint,
+            HttpClient sharedHttpClient,
+            ExecutorService sharedStreamReaders,
+            boolean ownsResources
+    ) {
+        this.endpoint = endpoint;
+        this.httpClient = sharedHttpClient;
+        this.streamReaders = sharedStreamReaders;
+        this.ownsResources = ownsResources;
+    }
+
+    @Override
+    public void close() {
+        if (ownsResources) {
+            streamReaders.shutdownNow();
+            httpClient.close();
+        }
+    }
+
+    public EndpointConfig endpoint() {
+        return endpoint;
     }
 
     @Override
     public String modelName() {
-        return properties.getModel();
+        return endpoint.model();
     }
 
     @Override
@@ -75,12 +116,12 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
         }
         boolean stream = onDelta != null;
         String body = buildRequestBody(messages, tools, stream);
-        String url = properties.getBaseUrl().replaceAll("/+$", "") + "/chat/completions";
+        String url = endpoint.baseUrl().replaceAll("/+$", "") + "/chat/completions";
         HttpRequest request = HttpRequest.newBuilder(URI.create(url))
                 .timeout(timeout)
                 .header("Content-Type", "application/json")
                 .header("Accept", stream ? "text/event-stream" : "application/json")
-                .header("Authorization", "Bearer " + properties.getApiKey())
+                .header("Authorization", "Bearer " + endpoint.apiKey())
                 .POST(HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8))
                 .build();
         long deadline = System.nanoTime() + timeout.toNanos();
@@ -90,16 +131,18 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
                         httpClient.sendAsync(request, HttpResponse.BodyHandlers.ofLines()), timeout);
                 if (resp.statusCode() / 100 != 2) {
                     String preview = previewLines(resp.body(), deadline);
-                    throw httpError(resp.statusCode(), preview);
+                    throw httpError(resp.statusCode(), preview, resp.headers());
                 }
-                return readStreamWithDeadline(resp.body(), onDelta, deadline);
+                return readStreamWithDeadline(resp.body(), onDelta, deadline)
+                        .withRoutingMeta(endpoint.model(), endpoint.name(), false, 1);
             }
             HttpResponse<String> resp = await(
                     httpClient.sendAsync(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8)), timeout);
             if (resp.statusCode() / 100 != 2) {
-                throw httpError(resp.statusCode(), resp.body());
+                throw httpError(resp.statusCode(), resp.body(), resp.headers());
             }
-            return parseCompletion(JSON.readTree(resp.body()));
+            return parseCompletion(JSON.readTree(resp.body()))
+                    .withRoutingMeta(endpoint.model(), endpoint.name(), false, 1);
         } catch (LlmException ex) {
             throw ex;
         } catch (IOException ex) {
@@ -109,8 +152,8 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
 
     String buildRequestBody(List<LlmMessage> messages, List<LlmToolSpec> tools, boolean stream) {
         ObjectNode root = JSON.createObjectNode();
-        root.put("model", properties.getModel());
-        root.put("temperature", properties.getTemperature());
+        root.put("model", endpoint.model());
+        root.put("temperature", resolveTemperature(endpoint.model(), endpoint.temperature()));
         root.put("stream", stream);
         if (stream) {
             root.putObject("stream_options").put("include_usage", true);
@@ -188,15 +231,17 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
 
     /**
      * JDK HttpClient 的 request timeout 只覆盖到收到响应头为止，不覆盖响应体：
-     * 上游发完头/首帧后卡住时，it.next() 会无限阻塞。所以逐行读取放到单独的虚拟线程里，
-     * 当前线程用"剩余时间"等待；超时则关闭 Stream（取消订阅）+ 中断读线程，并抛 TIMEOUT。
+     * 逐行读取放在虚拟线程里按剩余截止时间限时等待；同时记录是否已向下游发出首个增量字节，
+     * 保证路由层严守"首字节后绝不静默重试或故障转移"的安全不变量。
      */
     LlmResponse readStreamWithDeadline(Stream<String> lines, Consumer<String> onDelta, long deadlineNanos) {
         Object deltaLock = new Object();
         AtomicBoolean abandoned = new AtomicBoolean(false);
+        AtomicBoolean firstDeltaEmitted = new AtomicBoolean(false);
         Consumer<String> guarded = piece -> {
             synchronized (deltaLock) {
                 if (!abandoned.get()) {
+                    firstDeltaEmitted.set(true);
                     onDelta.accept(piece);
                 }
             }
@@ -207,20 +252,24 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
             return reader.get(remaining, TimeUnit.NANOSECONDS);
         } catch (TimeoutException ex) {
             abandon(deltaLock, abandoned, lines, reader);
-            throw new LlmException(LlmException.TIMEOUT, "LLM 流式响应超时");
+            LlmException err = new LlmException(LlmException.TIMEOUT, "LLM 流式响应超时");
+            throw firstDeltaEmitted.get() ? err.withAfterFirstDelta() : err;
         } catch (InterruptedException ex) {
             abandon(deltaLock, abandoned, lines, reader);
             Thread.currentThread().interrupt();
-            throw new LlmException(LlmException.TIMEOUT, "LLM 流式读取被中断");
+            LlmException err = new LlmException(LlmException.TIMEOUT, "LLM 流式读取被中断");
+            throw firstDeltaEmitted.get() ? err.withAfterFirstDelta() : err;
         } catch (ExecutionException ex) {
             Throwable cause = ex.getCause();
+            LlmException mapped;
             if (cause instanceof LlmException le) {
-                throw le;
+                mapped = le;
+            } else if (cause instanceof IOException) {
+                mapped = new LlmException(LlmException.BAD_RESPONSE, "LLM 响应解析失败", cause);
+            } else {
+                mapped = new LlmException(LlmException.NETWORK, "LLM 流式连接中断", cause != null ? cause : ex);
             }
-            if (cause instanceof IOException) {
-                throw new LlmException(LlmException.BAD_RESPONSE, "LLM 响应解析失败", cause);
-            }
-            throw new LlmException(LlmException.NETWORK, "LLM 流式连接中断", cause != null ? cause : ex);
+            throw firstDeltaEmitted.get() ? mapped.withAfterFirstDelta() : mapped;
         }
     }
 
@@ -310,10 +359,6 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
         return new LlmResponse(sawContent ? content.toString() : null, toolCalls, finishReason, usage);
     }
 
-    /**
-     * 流式 tool_call 分片的归属：有 index 用 index；没有 index 时沿用上一条，
-     * 除非分片带了与上一条不同的 id（说明是新调用）。
-     */
     static int resolveToolCallIndex(JsonNode tc, TreeMap<Integer, String[]> calls) {
         if (tc.hasNonNull("index") && tc.get("index").canConvertToInt()) {
             return tc.get("index").asInt();
@@ -378,15 +423,74 @@ public class OpenAiCompatibleLlmClient implements LlmClient {
         }
     }
 
-    private static LlmException httpError(int status, String body) {
+    static double resolveTemperature(String model, double requested) {
+        if (model != null) {
+            String lower = model.trim().toLowerCase(Locale.ROOT);
+            if (lower.startsWith("kimi-k3") || lower.startsWith("kimi-k2")) {
+                return 1.0;
+            }
+        }
+        return requested;
+    }
+
+    static LlmErrorKind classifyHttpError(int status, String body) {
+        if (status == 429) {
+            return LlmErrorKind.RATE_LIMITED;
+        }
+        if (status == 408 || status >= 500) {
+            return LlmErrorKind.UPSTREAM_5XX;
+        }
+        if (status == 401 || status == 403) {
+            return LlmErrorKind.AUTH_ERROR;
+        }
+        String lower = body == null ? "" : body.toLowerCase(Locale.ROOT);
+        if (lower.contains("context_length") || lower.contains("maximum context length") || lower.contains("too many tokens")) {
+            return LlmErrorKind.CONTEXT_LENGTH_EXCEEDED;
+        }
+        if (lower.contains("content_filter") || lower.contains("content_policy") || lower.contains("content management policy")) {
+            return LlmErrorKind.CONTENT_FILTER;
+        }
+        return LlmErrorKind.BAD_REQUEST;
+    }
+
+    static Long parseRetryAfterMs(HttpHeaders headers) {
+        if (headers == null) {
+            return null;
+        }
+        String raw = headers.firstValue("Retry-After").orElse(null);
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        String trimmed = raw.trim();
+        try {
+            double seconds = Double.parseDouble(trimmed);
+            if (seconds < 0) {
+                return 0L;
+            }
+            return Math.min(MAX_PARSED_RETRY_AFTER_MS, (long) (seconds * 1000.0));
+        } catch (NumberFormatException ignored) {
+            // 尝试 RFC 1123 HTTP-date 格式
+        }
+        try {
+            ZonedDateTime target = ZonedDateTime.parse(trimmed, DateTimeFormatter.RFC_1123_DATE_TIME);
+            long deltaMs = target.toInstant().toEpochMilli() - System.currentTimeMillis();
+            return Math.max(0L, Math.min(MAX_PARSED_RETRY_AFTER_MS, deltaMs));
+        } catch (DateTimeParseException ignored) {
+            return null;
+        }
+    }
+
+    private LlmException httpError(int status, String body, HttpHeaders headers) {
         String preview = body == null ? "" : body.replaceAll("\\s+", " ");
         // 兜底脱敏：有些供应商会在错误信息里回显 key 片段
         preview = preview.replaceAll("sk-[A-Za-z0-9_\\-]{4,}", "sk-***");
         if (preview.length() > 300) {
             preview = preview.substring(0, 300);
         }
-        // 响应体可能含供应商错误信息，仅记录到服务端日志（不含请求头/密钥），不回传给前端
-        log.warn("LLM HTTP {}: {}", status, preview);
-        return new LlmException(LlmException.HTTP_ERROR, "LLM 服务返回 HTTP " + status);
+        LlmErrorKind kind = classifyHttpError(status, body);
+        Long retryAfterMs = parseRetryAfterMs(headers);
+        log.warn("LLM target={} HTTP {} kind={} retry_after_ms={}: {}",
+                endpoint.name(), status, kind.metricTag(), retryAfterMs, preview);
+        return LlmException.httpError(status, kind, retryAfterMs);
     }
 }

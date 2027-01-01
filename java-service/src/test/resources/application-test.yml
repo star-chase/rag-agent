@@ -25,3 +25,5 @@ rag:
   agent:
     api-key: test-agent-key-not-real
     base-url: http://127.0.0.1:9/v1
+  outbox:
+    scheduler-enabled: false

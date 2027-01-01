@@ -28,6 +28,10 @@ public class RagProperties {
     private int rateLimitPerMinute = 30;
     private long cacheTtlSeconds = 3600;
     private String staticDir = "../app/static";
+    private Observability observability = new Observability();
+    private Outbox outbox = new Outbox();
+    private Budget budget = new Budget();
+    private Guardrail guardrail = new Guardrail();
 
     @PostConstruct
     public void validateSecurityConfig() {
@@ -135,6 +139,234 @@ public class RagProperties {
 
     public void setStaticDir(String staticDir) {
         this.staticDir = staticDir;
+    }
+
+    public Observability getObservability() {
+        return observability;
+    }
+
+    public void setObservability(Observability observability) {
+        this.observability = observability;
+    }
+
+    public Outbox getOutbox() {
+        return outbox;
+    }
+
+    public void setOutbox(Outbox outbox) {
+        this.outbox = outbox;
+    }
+
+    public Budget getBudget() {
+        return budget;
+    }
+
+    public void setBudget(Budget budget) {
+        this.budget = budget;
+    }
+
+    public Guardrail getGuardrail() {
+        return guardrail;
+    }
+
+    public void setGuardrail(Guardrail guardrail) {
+        this.guardrail = guardrail;
+    }
+
+    public static class Observability {
+        /** 非 dev/test 环境下默认要求 /actuator/prometheus 携带 X-Internal-Token。 */
+        private Boolean metricsRequireInternalToken;
+
+        public boolean isMetricsAuthRequired(String env) {
+            if (metricsRequireInternalToken != null) {
+                return metricsRequireInternalToken;
+            }
+            String envName = env == null ? "" : env.trim().toLowerCase(Locale.ROOT);
+            return !DEV_ENVS.contains(envName);
+        }
+
+        public Boolean getMetricsRequireInternalToken() {
+            return metricsRequireInternalToken;
+        }
+
+        public void setMetricsRequireInternalToken(Boolean metricsRequireInternalToken) {
+            this.metricsRequireInternalToken = metricsRequireInternalToken;
+        }
+    }
+
+    public static class Outbox {
+        private boolean enabled = true;
+        private boolean schedulerEnabled = true;
+        private long pollIntervalMs = 2000;
+        private int batchSize = 20;
+        private int maxAttempts = 5;
+        private long baseBackoffSeconds = 5;
+        private long maxBackoffSeconds = 300;
+        private long staleLockSeconds = 60;
+
+        public boolean isEnabled() {
+            return enabled;
+        }
+
+        public void setEnabled(boolean enabled) {
+            this.enabled = enabled;
+        }
+
+        public boolean isSchedulerEnabled() {
+            return schedulerEnabled;
+        }
+
+        public void setSchedulerEnabled(boolean schedulerEnabled) {
+            this.schedulerEnabled = schedulerEnabled;
+        }
+
+        public long getPollIntervalMs() {
+            return pollIntervalMs;
+        }
+
+        public void setPollIntervalMs(long pollIntervalMs) {
+            this.pollIntervalMs = pollIntervalMs;
+        }
+
+        public int getBatchSize() {
+            return batchSize;
+        }
+
+        public void setBatchSize(int batchSize) {
+            this.batchSize = batchSize;
+        }
+
+        public int getMaxAttempts() {
+            return maxAttempts;
+        }
+
+        public void setMaxAttempts(int maxAttempts) {
+            this.maxAttempts = maxAttempts;
+        }
+
+        public long getBaseBackoffSeconds() {
+            return baseBackoffSeconds;
+        }
+
+        public void setBaseBackoffSeconds(long baseBackoffSeconds) {
+            this.baseBackoffSeconds = baseBackoffSeconds;
+        }
+
+        public long getMaxBackoffSeconds() {
+            return maxBackoffSeconds;
+        }
+
+        public void setMaxBackoffSeconds(long maxBackoffSeconds) {
+            this.maxBackoffSeconds = maxBackoffSeconds;
+        }
+
+        public long getStaleLockSeconds() {
+            return staleLockSeconds;
+        }
+
+        public void setStaleLockSeconds(long staleLockSeconds) {
+            this.staleLockSeconds = staleLockSeconds;
+        }
+    }
+
+    public static class Budget {
+        /** 统一每日 Token 预算（<=0 时回落至 rag.agent.daily-token-limit）。 */
+        private long dailyTokenLimit = 0;
+        private double warnRatio = 0.80;
+        /** reject | degrade */
+        private String exceedAction = "reject";
+        private double hardLimitRatio = 1.50;
+        /** 默认估算单价（元 / 百万 Token），供 /api/v1/budget/me 估算成本。 */
+        private double inputPricePerMillionCny = 2.0;
+        private double outputPricePerMillionCny = 8.0;
+
+        public long getDailyTokenLimit() {
+            return dailyTokenLimit;
+        }
+
+        public void setDailyTokenLimit(long dailyTokenLimit) {
+            this.dailyTokenLimit = dailyTokenLimit;
+        }
+
+        public double getWarnRatio() {
+            return warnRatio;
+        }
+
+        public void setWarnRatio(double warnRatio) {
+            this.warnRatio = warnRatio;
+        }
+
+        public String getExceedAction() {
+            return exceedAction;
+        }
+
+        public void setExceedAction(String exceedAction) {
+            this.exceedAction = exceedAction;
+        }
+
+        public double getHardLimitRatio() {
+            return hardLimitRatio;
+        }
+
+        public void setHardLimitRatio(double hardLimitRatio) {
+            this.hardLimitRatio = hardLimitRatio;
+        }
+
+        public double getInputPricePerMillionCny() {
+            return inputPricePerMillionCny;
+        }
+
+        public void setInputPricePerMillionCny(double inputPricePerMillionCny) {
+            this.inputPricePerMillionCny = inputPricePerMillionCny;
+        }
+
+        public double getOutputPricePerMillionCny() {
+            return outputPricePerMillionCny;
+        }
+
+        public void setOutputPricePerMillionCny(double outputPricePerMillionCny) {
+            this.outputPricePerMillionCny = outputPricePerMillionCny;
+        }
+    }
+
+    public static class Guardrail {
+        private boolean enabled = true;
+        /** observe | block */
+        private String injectionMode = "observe";
+        private boolean piiRedactionEnabled = true;
+        private boolean citationCheckEnabled = true;
+
+        public boolean isEnabled() {
+            return enabled;
+        }
+
+        public void setEnabled(boolean enabled) {
+            this.enabled = enabled;
+        }
+
+        public String getInjectionMode() {
+            return injectionMode;
+        }
+
+        public void setInjectionMode(String injectionMode) {
+            this.injectionMode = injectionMode;
+        }
+
+        public boolean isPiiRedactionEnabled() {
+            return piiRedactionEnabled;
+        }
+
+        public void setPiiRedactionEnabled(boolean piiRedactionEnabled) {
+            this.piiRedactionEnabled = piiRedactionEnabled;
+        }
+
+        public boolean isCitationCheckEnabled() {
+            return citationCheckEnabled;
+        }
+
+        public void setCitationCheckEnabled(boolean citationCheckEnabled) {
+            this.citationCheckEnabled = citationCheckEnabled;
+        }
     }
 
     public static class Jwt {

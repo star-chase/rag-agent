@@ -48,6 +48,25 @@ class Settings(BaseSettings):
     llm_api_key: str = "sk-xxx"
     llm_model: str = "gpt-4o-mini"
     llm_temperature: float = 0.2
+    # 备选与轻量 LLM 通道（OpenAI 兼容协议，支持主备 Failover 与轻量查询改写/预算降级路由）
+    llm_fallback_base_url: str = ""
+    llm_fallback_api_key: str = ""
+    llm_fallback_model: str = ""
+    llm_fast_base_url: str = ""
+    llm_fast_api_key: str = ""
+    llm_fast_model: str = ""
+    # LLM 熔断与分级退避重试参数
+    llm_max_retries: int = 1
+    llm_base_backoff_seconds: float = 0.25
+    llm_max_backoff_seconds: float = 3.0
+    llm_max_retry_after_seconds: float = 10.0
+    llm_cb_window_size: int = 10
+    llm_cb_min_calls: int = 5
+    llm_cb_failure_threshold: float = 0.5
+    llm_cb_slow_threshold: float = 0.8
+    llm_cb_slow_duration_seconds: float = 15.0
+    llm_cb_open_seconds: float = 30.0
+    llm_cb_half_open_calls: int = 3
 
     # Embedding。base 以 /embeddings/multimodal 结尾时走豆包多模态，dimensions=embedding_dim。
     # mode=fake 时用确定性伪向量，不请求接口。

@@ -121,7 +121,11 @@ def test_alembic_agent_tables_migration_is_head() -> None:
 
     root = Path(__file__).resolve().parents[1]
     script = ScriptDirectory.from_config(Config(str(root / "alembic.ini")))
-    assert script.get_heads() == ["e3a7c1b9d4f0"]
+    assert script.get_heads() == ["f4b8d2e6a1c3"]
+
+    obs_rev = script.get_revision("f4b8d2e6a1c3")
+    assert obs_rev is not None
+    assert obs_rev.down_revision == "e3a7c1b9d4f0"
 
     idx_rev = script.get_revision("d8f2a9c4e1b7")
     assert idx_rev is not None

@@ -21,6 +21,7 @@ import httpx
 from loguru import logger
 
 from app.config import settings
+from app.core.observability import AI_RERANK_FALLBACK, AI_STAGE_DURATION
 
 if TYPE_CHECKING:
     from app.services.rag_service import RetrievedChunk
@@ -34,6 +35,7 @@ BatchScorer = Callable[[str, list[str]], Awaitable[list[float] | None]]
 class RerankedItem:
     chunk: RetrievedChunk
     rerank_score: float
+    fallback_applied: bool = False
 
 
 def parse_score_list(text: str, expected: int) -> list[float] | None:
@@ -169,6 +171,7 @@ async def rerank(
     if mode == "llm" and not allow_llm:
         return [RerankedItem(chunk=item, rerank_score=item.score) for item in candidates[:top_k]]
     if mode in ("llm", "cross_encoder"):
+        provider = settings.rerank_provider if mode == "cross_encoder" else "llm"
         if mode == "cross_encoder":
             if settings.rerank_provider == "local":
                 from app.services import local_reranker
@@ -179,20 +182,36 @@ async def rerank(
         else:
             default_scorer = _llm_score_batch
         active_scorer = scorer or default_scorer
+        fallback_reason: str | None = None
+        import time
+
+        t0 = time.perf_counter()
         try:
             scores = await active_scorer(
                 query,
                 [getattr(item, "context_content", item.chunk.content) for item in candidates],
             )
+            if scores is None:
+                fallback_reason = "empty_or_failed"
         except Exception as exc:  # noqa: BLE001
             logger.warning("{} rerank scorer failed, keep RRF order: {}", mode, exc)
             scores = None
+            fallback_reason = "exception"
+        finally:
+            AI_STAGE_DURATION.labels(stage="rerank").observe(time.perf_counter() - t0)
         if scores is None or len(scores) != len(candidates):
             if scores is not None:
                 logger.warning("{} rerank score count mismatch, keep RRF order", mode)
-            return [RerankedItem(chunk=item, rerank_score=item.score) for item in candidates[:top_k]]
+                fallback_reason = "count_mismatch"
+            AI_RERANK_FALLBACK.labels(
+                mode=mode, provider=provider, reason=fallback_reason or "unknown"
+            ).inc()
+            return [
+                RerankedItem(chunk=item, rerank_score=item.score, fallback_applied=True)
+                for item in candidates[:top_k]
+            ]
         scored = [
-            RerankedItem(chunk=item, rerank_score=score)
+            RerankedItem(chunk=item, rerank_score=score, fallback_applied=False)
             for item, score in zip(candidates, scores, strict=True)
         ]
         scored.sort(key=lambda x: x.rerank_score, reverse=True)

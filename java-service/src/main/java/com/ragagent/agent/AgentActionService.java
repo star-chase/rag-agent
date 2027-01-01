@@ -9,11 +9,13 @@ import com.ragagent.dto.AgentDtos.PendingActionOut;
 import com.ragagent.entity.AgentPendingActionEntity;
 import com.ragagent.entity.AuditLogEntity;
 import com.ragagent.entity.DocumentEntity;
+import com.ragagent.entity.OutboxEventEntity;
 import com.ragagent.mapper.AgentPendingActionMapper;
 import com.ragagent.mapper.AuditLogMapper;
 import com.ragagent.mapper.DocumentMapper;
-import com.ragagent.service.DocumentService;
-import com.ragagent.service.DocumentService.IngestDispatchResult;
+import com.ragagent.outbox.OutboxRelayService;
+import com.ragagent.outbox.OutboxRelayService.DispatchOutcome;
+import com.ragagent.outbox.OutboxService;
 import com.ragagent.service.RateLimitService;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
@@ -48,7 +50,8 @@ public class AgentActionService {
     private final DocumentMapper documentMapper;
     private final AgentPendingActionMapper pendingActionMapper;
     private final AuditLogMapper auditLogMapper;
-    private final DocumentService documentService;
+    private final OutboxService outboxService;
+    private final OutboxRelayService outboxRelayService;
     private final RateLimitService rateLimitService;
     private final TransactionTemplate transactionTemplate;
     private final AgentProperties properties;
@@ -59,7 +62,8 @@ public class AgentActionService {
             DocumentMapper documentMapper,
             AgentPendingActionMapper pendingActionMapper,
             AuditLogMapper auditLogMapper,
-            DocumentService documentService,
+            OutboxService outboxService,
+            OutboxRelayService outboxRelayService,
             RateLimitService rateLimitService,
             TransactionTemplate transactionTemplate,
             AgentProperties properties
@@ -67,7 +71,8 @@ public class AgentActionService {
         this.documentMapper = documentMapper;
         this.pendingActionMapper = pendingActionMapper;
         this.auditLogMapper = auditLogMapper;
-        this.documentService = documentService;
+        this.outboxService = outboxService;
+        this.outboxRelayService = outboxRelayService;
         this.rateLimitService = rateLimitService;
         this.transactionTemplate = transactionTemplate;
         this.properties = properties;
@@ -139,28 +144,27 @@ public class AgentActionService {
                     action.getResourceId(), doc == null ? null : doc.getStatus());
         }
         String docStatus = outcome.document() == null ? null : outcome.document().getStatus();
-        if (outcome.dispatch()) {
-            String failMsg = "提交摄入失败，文档已恢复为 failed，请重新发起重试";
-            // 事务已提交，Python 能看到 pending；派发失败时在同一补偿事务内同步回写 doc=failed、action=failed 与审计
-            IngestDispatchResult dispatch = documentService.dispatchIngestWithOutcome(
-                    outcome.document(),
-                    userId,
-                    failedDoc -> {
-                        AgentPendingActionEntity failed = new AgentPendingActionEntity();
-                        failed.setId(action.getId());
-                        failed.setStatus(AgentPendingActionEntity.STATUS_FAILED);
-                        failed.setResultMessage(failMsg);
-                        pendingActionMapper.updateById(failed);
-                        audit(userId, "system", "document.retry_ingest_dispatch_failed",
-                                action.getResourceId(), action.getAgentRunId(), action.getId(),
-                                failedDoc.getErrorMessage());
-                    }
-            );
-            DocumentEntity after = dispatch.document();
-            docStatus = after.getStatus();
-            if (!dispatch.dispatched()) {
-                return new ActionResultOut(actionToken, AgentPendingActionEntity.STATUS_FAILED, false, failMsg,
-                        action.getResourceId(), docStatus);
+        if (outcome.outboxEventId() != null) {
+            // 事务已提交（doc=pending + action=executed + audit + outbox_event 同事务落库），立即触发派发；
+            // 瞬时失败由 OutboxRelay 后台指数退避重试，仅当耗尽重试进入 DLQ 时才原子补偿为 failed。
+            DispatchOutcome dispatch = outboxRelayService.dispatchNow(outcome.outboxEventId());
+            if (dispatch.deadLettered()) {
+                DocumentEntity refreshed = documentMapper.selectById(action.getResourceId());
+                docStatus = refreshed != null ? refreshed.getStatus() : DocumentEntity.STATUS_FAILED;
+                return new ActionResultOut(
+                        actionToken,
+                        AgentPendingActionEntity.STATUS_FAILED,
+                        false,
+                        OutboxRelayService.AGENT_DLQ_FAIL_MESSAGE,
+                        action.getResourceId(),
+                        docStatus
+                );
+            }
+            if (dispatch.ingestResponse() != null && "sync".equalsIgnoreCase(dispatch.ingestResponse().mode())) {
+                DocumentEntity refreshed = documentMapper.selectById(action.getResourceId());
+                if (refreshed != null) {
+                    docStatus = refreshed.getStatus();
+                }
             }
         }
         return new ActionResultOut(actionToken, action.getStatus(), false, action.getResultMessage(),
@@ -215,7 +219,14 @@ public class AgentActionService {
         pendingActionMapper.updateById(action);
         audit(userId, "user", "document.retry_ingest", locked.getId(), action.getAgentRunId(), action.getId(),
                 "confirmed agent action " + action.getActionToken());
-        return new ConfirmOutcome(action, locked, true, false, null);
+        OutboxEventEntity outbox = outboxService.enqueueDocumentIngest(
+                locked.getId(),
+                userId,
+                action.getId(),
+                "agent_confirm",
+                "ingest:action:" + action.getActionToken()
+        );
+        return new ConfirmOutcome(action, locked, outbox.getId(), false, null);
     }
 
     private ConfirmOutcome reject(AgentPendingActionEntity action, DocumentEntity doc, String message, OffsetDateTime now) {
@@ -225,7 +236,7 @@ public class AgentActionService {
         pendingActionMapper.updateById(action);
         audit(action.getUserId(), "user", "agent.retry_ingest_rejected", action.getResourceId(), action.getAgentRunId(),
                 action.getId(), message);
-        return new ConfirmOutcome(action, doc, false, false, null);
+        return new ConfirmOutcome(action, doc, null, false, null);
     }
 
     public ActionResultOut cancel(Long userId, String actionToken) {
@@ -246,7 +257,7 @@ public class AgentActionService {
             action.setResultMessage("用户已取消");
             pendingActionMapper.updateById(action);
             audit(userId, "user", "agent.cancel_action", action.getResourceId(), action.getAgentRunId(), action.getId(), null);
-            return new ConfirmOutcome(action, null, false, false, null);
+            return new ConfirmOutcome(action, null, null, false, null);
         });
         if (outcome == null) {
             throw ApiException.notFound("待确认操作不存在");
@@ -311,16 +322,16 @@ public class AgentActionService {
     private record ConfirmOutcome(
             AgentPendingActionEntity action,
             DocumentEntity document,
-            boolean dispatch,
+            Long outboxEventId,
             boolean replayed,
             ApiException error
     ) {
         static ConfirmOutcome replay(AgentPendingActionEntity action) {
-            return new ConfirmOutcome(action, null, false, true, null);
+            return new ConfirmOutcome(action, null, null, true, null);
         }
 
         static ConfirmOutcome error(ApiException error) {
-            return new ConfirmOutcome(null, null, false, false, error);
+            return new ConfirmOutcome(null, null, null, false, error);
         }
     }
 }

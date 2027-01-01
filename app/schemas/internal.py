@@ -19,6 +19,7 @@ class InternalIngestRequest(BaseModel):
 
     user_id: int = Field(gt=0)
     sync: bool | None = None
+    event_key: str | None = Field(default=None, max_length=64)
 
 
 class InternalIngestResponse(BaseModel):
@@ -55,16 +56,37 @@ class InternalRagAskRequest(BaseModel):
     retrieval_query: str | None = Field(default=None, max_length=4000)
     history: list[HistoryTurn] = Field(default_factory=list)
     top_k: int | None = Field(default=None, ge=1, le=20)
+    model_tier: Literal["primary", "fast"] = "primary"
+
+
+class InternalTokenUsage(BaseModel):
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    total_tokens: int = 0
+
+
+class InternalStageTimingsMs(BaseModel):
+    retrieval_ms: int | None = None
+    rerank_ms: int | None = None
+    ttft_ms: int | None = None
+    llm_ms: int | None = None
+    total_ms: int | None = None
 
 
 class InternalRagAskResponse(BaseModel):
-    """非流式 RAG 问答结果。"""
+    """非流式 RAG 问答结果（兼容旧字段，增量补充模型路由、用量与阶段耗时元数据）。"""
 
     answer: str
     sources: list[dict[str, Any]]
     refused: bool = False
     rewrite_applied: bool = False
     rewritten_query: str | None = None
+    model: str | None = None
+    model_target: str | None = None
+    fallback_used: bool = False
+    rerank_fallback: bool = False
+    usage: InternalTokenUsage | None = None
+    timings_ms: InternalStageTimingsMs | None = None
 
 
 class InternalRagSearchRequest(BaseModel):

@@ -1,0 +1,59 @@
+{
+  "checked_at": "2027-01-01T21:21:34+0800",
+  "checks": {
+    "primary_non_stream": {
+      "ok": true,
+      "target": "primary",
+      "model": "kimi-k3.1-pro",
+      "fallback_used": false,
+      "usage": {
+        "prompt_tokens": 99,
+        "completion_tokens": 504,
+        "total_tokens": 603
+      },
+      "total_ms": 10483,
+      "preview": "故障时快速失败，防雪崩并自恢复。"
+    },
+    "fast_tier_route": {
+      "ok": true,
+      "target": "fast",
+      "model": "deepseek-v4-flash",
+      "fallback_used": false,
+      "usage": {
+        "prompt_tokens": 98,
+        "completion_tokens": 86,
+        "total_tokens": 184
+      },
+      "total_ms": 5588,
+      "preview": "防止故障级联的容错模式。"
+    },
+    "primary_stream": {
+      "ok": true,
+      "target": "primary",
+      "model": "kimi-k3.1-pro",
+      "chunk_count": 4,
+      "ttft_ms": 7784,
+      "total_ms": 7785,
+      "usage": {
+        "prompt_tokens": 99,
+        "completion_tokens": 370,
+        "total_tokens": 469
+      },
+      "preview": "故障频发时中断调用，防雪崩并试探恢复。"
+    },
+    "live_failover_to_fallback": {
+      "ok": true,
+      "target": "fallback",
+      "model": "doubao-seed-2.1-lite",
+      "fallback_used": true,
+      "attempts": 2,
+      "usage": {
+        "prompt_tokens": 62,
+        "completion_tokens": 1359,
+        "total_tokens": 1421
+      },
+      "total_ms": 25291,
+      "preview": "故障时切断依赖防雪崩的容错机制。"
+    }
+  }
+}

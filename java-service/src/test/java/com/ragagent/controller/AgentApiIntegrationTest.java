@@ -20,6 +20,7 @@ import com.ragagent.agent.llm.LlmMessage;
 import com.ragagent.agent.llm.LlmResponse;
 import com.ragagent.agent.llm.LlmToolCall;
 import com.ragagent.agent.llm.LlmUsage;
+import com.ragagent.config.RagProperties;
 import com.ragagent.entity.AgentPendingActionEntity;
 import com.ragagent.entity.AuditLogEntity;
 import com.ragagent.entity.DocumentEntity;
@@ -82,6 +83,9 @@ class AgentApiIntegrationTest {
 
     @Autowired
     private AgentPendingActionMapper pendingActionMapper;
+
+    @Autowired
+    private RagProperties ragProperties;
 
     @MockitoBean
     private StringRedisTemplate redisTemplate;
@@ -576,15 +580,21 @@ class AgentApiIntegrationTest {
         script.add(answer("请确认重试。"));
         String actionToken = agentChat(token, conv, "重试文档").get("pending_actions").get(0).get("action_token").asText();
 
-        // Python 摄入派发失败（500）：文档补偿回 failed，action 必须记为 failed 且不谎称已提交
-        mockAiServer.enqueue(new MockResponse().setResponseCode(500).setBody("{\"detail\":\"broker down\"}"));
-        mockMvc.perform(post("/api/v1/agent/actions/" + actionToken + "/confirm").header(HttpHeaders.AUTHORIZATION, token))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.status").value("failed"))
-                .andExpect(jsonPath("$.replayed").value(false))
-                .andExpect(jsonPath("$.document_status").value("failed"))
-                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("失败")));
-        mockAiServer.takeRequest(5, TimeUnit.SECONDS);
+        // P1-1 Outbox 耗尽最大重试（maxAttempts=1）进入 DLQ：文档补偿回 failed，action 必须记为 failed 且不谎称已提交
+        int oldMaxAttempts = ragProperties.getOutbox().getMaxAttempts();
+        ragProperties.getOutbox().setMaxAttempts(1);
+        try {
+            mockAiServer.enqueue(new MockResponse().setResponseCode(500).setBody("{\"detail\":\"broker down\"}"));
+            mockMvc.perform(post("/api/v1/agent/actions/" + actionToken + "/confirm").header(HttpHeaders.AUTHORIZATION, token))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.status").value("failed"))
+                    .andExpect(jsonPath("$.replayed").value(false))
+                    .andExpect(jsonPath("$.document_status").value("failed"))
+                    .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("失败")));
+            mockAiServer.takeRequest(5, TimeUnit.SECONDS);
+        } finally {
+            ragProperties.getOutbox().setMaxAttempts(oldMaxAttempts);
+        }
 
         assertThat(documentMapper.selectById(doc).getStatus()).isEqualTo(DocumentEntity.STATUS_FAILED);
         assertThat(auditCount(doc, "document.retry_ingest_dispatch_failed")).isEqualTo(1);

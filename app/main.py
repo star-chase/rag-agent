@@ -10,8 +10,11 @@ from loguru import logger
 
 from app.api.routes import auth, conversations, documents, health, internal, knowledge_bases, mcp_http
 from app.config import settings
+from app.core.observability import RequestIdMiddleware, init_observability, metrics_response
 from app.core.redis import close_redis
 from app.db.session import warm_jieba_pool
+
+init_observability()
 
 
 @asynccontextmanager
@@ -47,6 +50,7 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+app.add_middleware(RequestIdMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins,
@@ -54,6 +58,12 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.get("/metrics", include_in_schema=False)
+async def prometheus_metrics():
+    """内网 Prometheus 抓取端点（docker-compose 仅 expose 8000，不对外发布）。"""
+    return metrics_response()
 
 # 路由注册
 app.include_router(health.router, prefix=settings.api_v1_prefix)
