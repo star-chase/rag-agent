@@ -1,0 +1,411 @@
+{
+  "hardware": {
+    "cpu_model": "13th Gen Intel(R) Core(TM) i9-13980HX",
+    "cpu_cores": 32,
+    "ram_gb": 15.4,
+    "gpu": {
+      "name": "NVIDIA GeForce RTX 4060 Laptop GPU",
+      "driver_version": "616.64",
+      "memory_total_mib": 8188
+    },
+    "python_version": "3.13.18",
+    "onnxruntime_version": "1.32.0",
+    "onnxruntime_package": "onnxruntime",
+    "fastembed_package": "fastembed",
+    "fastembed_version": "0.10.1",
+    "available_providers": [
+      "AzureExecutionProvider",
+      "CPUExecutionProvider"
+    ],
+    "git": {
+      "commit": "7683853",
+      "branch": "HEAD"
+    },
+    "timestamp_utc8": "2027-01-01T17:20:54+0800"
+  },
+  "quality": {
+    "database": "rag_agent_bench",
+    "kb_id": 1,
+    "chunks": 5000,
+    "cand_limit": 15,
+    "top_k": 10,
+    "path": "rag_service._hybrid_search_cte -> rerank_service.rerank (rerank_mode=cross_encoder, rerank_provider=local)",
+    "model": "BAAI/bge-reranker-v2-m3-int8",
+    "requested_providers": [
+      "CPUExecutionProvider"
+    ],
+    "embed_active_providers": [
+      "CPUExecutionProvider"
+    ],
+    "local_max_chars": 384,
+    "threads": 8,
+    "max_concurrency": 1,
+    "hybrid_only_metrics": {
+      "hit_at_1": 0.92,
+      "hit_at_5": 0.98,
+      "hit_at_10": 0.99,
+      "recall_at_1": 0.2777,
+      "recall_at_5": 0.7705,
+      "recall_at_10": 0.9136,
+      "mrr_at_10": 0.9472,
+      "ndcg_at_10": 0.8936
+    },
+    "hybrid_latency_ms": {
+      "p50": 10.35,
+      "p95": 18.17
+    },
+    "configs": [
+      {
+        "rerank_max_tokens": 512,
+        "model": "BAAI/bge-reranker-v2-m3-int8",
+        "active_providers": [
+          "CPUExecutionProvider"
+        ],
+        "tokenizer_truncation": {
+          "max_length": 512,
+          "stride": 0,
+          "strategy": "longest_first",
+          "direction": "right"
+        },
+        "warmup_3q_s": 9.816,
+        "fail_soft_count": 0,
+        "metrics": {
+          "hit_at_1": 0.98,
+          "hit_at_5": 0.99,
+          "hit_at_10": 0.99,
+          "recall_at_1": 0.3194,
+          "recall_at_5": 0.8494,
+          "recall_at_10": 0.9418,
+          "mrr_at_10": 0.985,
+          "ndcg_at_10": 0.9567
+        },
+        "latency_ms": {
+          "rerank_only_p50": 2844.45,
+          "rerank_only_p95": 3353.71,
+          "total_p50": 2853.46,
+          "total_p95": 3363.3
+        },
+        "gpu_stats": {
+          "samples": 1476,
+          "peak_memory_used_mib": 0.0,
+          "mean_memory_used_mib": 0.0,
+          "peak_utilization_gpu_pct": 0.0,
+          "mean_utilization_gpu_pct": 0.0,
+          "max_temperature_c": 52.0,
+          "mean_power_draw_w": 7.9,
+          "peak_power_draw_w": 16.5
+        },
+        "maxrss_mb": 2130.6
+      },
+      {
+        "rerank_max_tokens": 128,
+        "model": "BAAI/bge-reranker-v2-m3-int8",
+        "active_providers": [
+          "CPUExecutionProvider"
+        ],
+        "tokenizer_truncation": {
+          "max_length": 128,
+          "stride": 0,
+          "strategy": "longest_first",
+          "direction": "right"
+        },
+        "warmup_3q_s": 4.334,
+        "fail_soft_count": 0,
+        "metrics": {
+          "hit_at_1": 0.98,
+          "hit_at_5": 0.99,
+          "hit_at_10": 0.99,
+          "recall_at_1": 0.3194,
+          "recall_at_5": 0.8378,
+          "recall_at_10": 0.9384,
+          "mrr_at_10": 0.985,
+          "ndcg_at_10": 0.9503
+        },
+        "latency_ms": {
+          "rerank_only_p50": 1485.12,
+          "rerank_only_p95": 1651.04,
+          "total_p50": 1493.44,
+          "total_p95": 1660.87
+        },
+        "gpu_stats": {
+          "samples": 752,
+          "peak_memory_used_mib": 0.0,
+          "mean_memory_used_mib": 0.0,
+          "peak_utilization_gpu_pct": 12.0,
+          "mean_utilization_gpu_pct": 0.0,
+          "max_temperature_c": 53.0,
+          "mean_power_draw_w": 9.4,
+          "peak_power_draw_w": 16.2
+        },
+        "maxrss_mb": 2131.6
+      }
+    ]
+  },
+  "updated_at": "2027-01-01T17:20:54+0800",
+  "concurrency": {
+    "endpoint": "POST http://127.0.0.1:8010/internal/v1/rag/search",
+    "kb_id": 1,
+    "user_id": 1,
+    "top_k": 10,
+    "candidate_count": "top_k*2 = 20",
+    "embedding_mode": "fake (keyword + fake-vector hybrid; rerank still scores real chunk text)",
+    "model": "BAAI/bge-reranker-v2-m3-int8",
+    "requested_providers": [
+      "CPUExecutionProvider"
+    ],
+    "local_max_chars": 384,
+    "max_concurrency_semaphore": 1,
+    "threads": 8,
+    "requests_per_level": 64,
+    "runs": [
+      {
+        "model": "BAAI/bge-reranker-v2-m3-int8",
+        "active_providers": [
+          "CPUExecutionProvider"
+        ],
+        "fail_soft_lines": 0,
+        "rerank_max_tokens": 512,
+        "max_concurrency_semaphore": 1,
+        "concurrency": 1,
+        "requests": 64,
+        "errors": 0,
+        "wall_s": 260.68,
+        "qps": 0.25,
+        "latency_ms": {
+          "p50": 4045.17,
+          "p95": 4724.42,
+          "p99": 5090.79
+        },
+        "rss_after_warmup_mb": 1315.6,
+        "rss_peak_mb": 1337.4,
+        "gpu_stats": {
+          "samples": 655,
+          "peak_memory_used_mib": 0.0,
+          "mean_memory_used_mib": 0.0,
+          "peak_utilization_gpu_pct": 0.0,
+          "mean_utilization_gpu_pct": 0.0,
+          "max_temperature_c": 53.0,
+          "mean_power_draw_w": 8.3,
+          "peak_power_draw_w": 18.0
+        }
+      },
+      {
+        "model": "BAAI/bge-reranker-v2-m3-int8",
+        "active_providers": [
+          "CPUExecutionProvider"
+        ],
+        "fail_soft_lines": 0,
+        "rerank_max_tokens": 512,
+        "max_concurrency_semaphore": 1,
+        "concurrency": 4,
+        "requests": 64,
+        "errors": 0,
+        "wall_s": 270.87,
+        "qps": 0.24,
+        "latency_ms": {
+          "p50": 16770.0,
+          "p95": 18480.25,
+          "p99": 18935.41
+        },
+        "rss_after_warmup_mb": 1315.6,
+        "rss_peak_mb": 1341.5,
+        "gpu_stats": {
+          "samples": 676,
+          "peak_memory_used_mib": 0.0,
+          "mean_memory_used_mib": 0.0,
+          "peak_utilization_gpu_pct": 0.0,
+          "mean_utilization_gpu_pct": 0.0,
+          "max_temperature_c": 53.0,
+          "mean_power_draw_w": 10.8,
+          "peak_power_draw_w": 18.0
+        }
+      },
+      {
+        "model": "BAAI/bge-reranker-v2-m3-int8",
+        "active_providers": [
+          "CPUExecutionProvider"
+        ],
+        "fail_soft_lines": 0,
+        "rerank_max_tokens": 512,
+        "max_concurrency_semaphore": 1,
+        "concurrency": 8,
+        "requests": 64,
+        "errors": 0,
+        "wall_s": 266.92,
+        "qps": 0.24,
+        "latency_ms": {
+          "p50": 33039.22,
+          "p95": 36270.29,
+          "p99": 36945.92
+        },
+        "rss_after_warmup_mb": 1315.6,
+        "rss_peak_mb": 1346.0,
+        "gpu_stats": {
+          "samples": 668,
+          "peak_memory_used_mib": 0.0,
+          "mean_memory_used_mib": 0.0,
+          "peak_utilization_gpu_pct": 0.0,
+          "mean_utilization_gpu_pct": 0.0,
+          "max_temperature_c": 53.0,
+          "mean_power_draw_w": 9.6,
+          "peak_power_draw_w": 17.9
+        }
+      },
+      {
+        "model": "BAAI/bge-reranker-v2-m3-int8",
+        "active_providers": [
+          "CPUExecutionProvider"
+        ],
+        "fail_soft_lines": 0,
+        "rerank_max_tokens": 512,
+        "max_concurrency_semaphore": 1,
+        "concurrency": 16,
+        "requests": 64,
+        "errors": 0,
+        "wall_s": 264.49,
+        "qps": 0.24,
+        "latency_ms": {
+          "p50": 66129.58,
+          "p95": 67893.34,
+          "p99": 68440.31
+        },
+        "rss_after_warmup_mb": 1315.6,
+        "rss_peak_mb": 1354.5,
+        "gpu_stats": {
+          "samples": 658,
+          "peak_memory_used_mib": 0.0,
+          "mean_memory_used_mib": 0.0,
+          "peak_utilization_gpu_pct": 0.0,
+          "mean_utilization_gpu_pct": 0.0,
+          "max_temperature_c": 53.0,
+          "mean_power_draw_w": 9.4,
+          "peak_power_draw_w": 18.1
+        }
+      },
+      {
+        "model": "BAAI/bge-reranker-v2-m3-int8",
+        "active_providers": [
+          "CPUExecutionProvider"
+        ],
+        "fail_soft_lines": 0,
+        "rerank_max_tokens": 128,
+        "max_concurrency_semaphore": 1,
+        "concurrency": 1,
+        "requests": 64,
+        "errors": 0,
+        "wall_s": 125.33,
+        "qps": 0.51,
+        "latency_ms": {
+          "p50": 1924.24,
+          "p95": 2233.29,
+          "p99": 2335.79
+        },
+        "rss_after_warmup_mb": 1250.0,
+        "rss_peak_mb": 1254.2,
+        "gpu_stats": {
+          "samples": 312,
+          "peak_memory_used_mib": 0.0,
+          "mean_memory_used_mib": 0.0,
+          "peak_utilization_gpu_pct": 0.0,
+          "mean_utilization_gpu_pct": 0.0,
+          "max_temperature_c": 53.0,
+          "mean_power_draw_w": 8.9,
+          "peak_power_draw_w": 15.7
+        }
+      },
+      {
+        "model": "BAAI/bge-reranker-v2-m3-int8",
+        "active_providers": [
+          "CPUExecutionProvider"
+        ],
+        "fail_soft_lines": 0,
+        "rerank_max_tokens": 128,
+        "max_concurrency_semaphore": 1,
+        "concurrency": 4,
+        "requests": 64,
+        "errors": 0,
+        "wall_s": 122.65,
+        "qps": 0.52,
+        "latency_ms": {
+          "p50": 7535.99,
+          "p95": 8735.36,
+          "p99": 8831.02
+        },
+        "rss_after_warmup_mb": 1250.0,
+        "rss_peak_mb": 1258.2,
+        "gpu_stats": {
+          "samples": 301,
+          "peak_memory_used_mib": 0.0,
+          "mean_memory_used_mib": 0.0,
+          "peak_utilization_gpu_pct": 0.0,
+          "mean_utilization_gpu_pct": 0.0,
+          "max_temperature_c": 53.0,
+          "mean_power_draw_w": 10.2,
+          "peak_power_draw_w": 15.7
+        }
+      },
+      {
+        "model": "BAAI/bge-reranker-v2-m3-int8",
+        "active_providers": [
+          "CPUExecutionProvider"
+        ],
+        "fail_soft_lines": 0,
+        "rerank_max_tokens": 128,
+        "max_concurrency_semaphore": 1,
+        "concurrency": 8,
+        "requests": 64,
+        "errors": 0,
+        "wall_s": 123.09,
+        "qps": 0.52,
+        "latency_ms": {
+          "p50": 15304.74,
+          "p95": 16934.49,
+          "p99": 17214.62
+        },
+        "rss_after_warmup_mb": 1250.0,
+        "rss_peak_mb": 1262.5,
+        "gpu_stats": {
+          "samples": 318,
+          "peak_memory_used_mib": 0.0,
+          "mean_memory_used_mib": 0.0,
+          "peak_utilization_gpu_pct": 0.0,
+          "mean_utilization_gpu_pct": 0.0,
+          "max_temperature_c": 53.0,
+          "mean_power_draw_w": 5.8,
+          "peak_power_draw_w": 15.7
+        }
+      },
+      {
+        "model": "BAAI/bge-reranker-v2-m3-int8",
+        "active_providers": [
+          "CPUExecutionProvider"
+        ],
+        "fail_soft_lines": 0,
+        "rerank_max_tokens": 128,
+        "max_concurrency_semaphore": 1,
+        "concurrency": 16,
+        "requests": 64,
+        "errors": 0,
+        "wall_s": 120.79,
+        "qps": 0.53,
+        "latency_ms": {
+          "p50": 29946.28,
+          "p95": 31286.93,
+          "p99": 31421.39
+        },
+        "rss_after_warmup_mb": 1250.0,
+        "rss_peak_mb": 1271.2,
+        "gpu_stats": {
+          "samples": 308,
+          "peak_memory_used_mib": 0.0,
+          "mean_memory_used_mib": 0.0,
+          "peak_utilization_gpu_pct": 0.0,
+          "mean_utilization_gpu_pct": 0.0,
+          "max_temperature_c": 52.0,
+          "mean_power_draw_w": 7.1,
+          "peak_power_draw_w": 15.4
+        }
+      }
+    ]
+  }
+}

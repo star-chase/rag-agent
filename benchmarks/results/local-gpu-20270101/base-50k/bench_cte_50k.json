@@ -1,0 +1,201 @@
+{
+  "timestamp": "2027-01-01T15:30:49+0800",
+  "scale": {
+    "bench_kb_chunks": 50000,
+    "total_chunks_table_rows": 55000,
+    "cand_limit": 10,
+    "rrf_k": 60,
+    "table_size": "45 MB",
+    "index_sizes": {
+      "chunks_pkey": "1224 kB",
+      "idx_chunks_content_jieba": "33 MB",
+      "idx_chunks_embedding_hnsw": "430 MB",
+      "ix_chunks_document_id": "408 kB",
+      "ix_chunks_knowledge_base_id": "408 kB",
+      "ix_chunks_parent_id": "408 kB"
+    },
+    "data_note": "50,000 real Chinese passages from C-MTEB/DuRetrieval; 1024-dim L2-normalized vectors derived from real bge-small-zh-v1.5 distribution (zero-padded 512->1024) with small Gaussian perturbation for distinct vectors."
+  },
+  "hybrid_cte_concurrency_scaling": [
+    {
+      "mode": "hybrid_cte",
+      "concurrency": 1,
+      "total_requests": 20,
+      "succeeded": 20,
+      "errors": 0,
+      "error_rate": 0.0,
+      "wall_time_s": 24.866,
+      "qps": 0.8,
+      "latency_ms": {
+        "p50": 1192.89,
+        "p95": 1942.35,
+        "p99": 2178.66,
+        "mean": 1243.27
+      }
+    },
+    {
+      "mode": "hybrid_cte",
+      "concurrency": 10,
+      "total_requests": 80,
+      "succeeded": 80,
+      "errors": 0,
+      "error_rate": 0.0,
+      "wall_time_s": 18.753,
+      "qps": 4.27,
+      "latency_ms": {
+        "p50": 1893.47,
+        "p95": 3993.64,
+        "p99": 5760.39,
+        "mean": 2101.57
+      }
+    },
+    {
+      "mode": "hybrid_cte",
+      "concurrency": 20,
+      "total_requests": 100,
+      "succeeded": 100,
+      "errors": 0,
+      "error_rate": 0.0,
+      "wall_time_s": 14.674,
+      "qps": 6.81,
+      "latency_ms": {
+        "p50": 2151.49,
+        "p95": 5224.25,
+        "p99": 6497.0,
+        "mean": 2331.92
+      }
+    },
+    {
+      "mode": "hybrid_cte",
+      "concurrency": 50,
+      "total_requests": 150,
+      "succeeded": 150,
+      "errors": 0,
+      "error_rate": 0.0,
+      "wall_time_s": 17.756,
+      "qps": 8.45,
+      "latency_ms": {
+        "p50": 2948.11,
+        "p95": 12463.26,
+        "p99": 15670.42,
+        "mean": 4463.96
+      }
+    }
+  ],
+  "mode_comparisons": [
+    {
+      "mode": "hybrid_cte",
+      "concurrency": 1,
+      "total_requests": 20,
+      "succeeded": 20,
+      "errors": 0,
+      "error_rate": 0.0,
+      "wall_time_s": 25.01,
+      "qps": 0.8,
+      "latency_ms": {
+        "p50": 1165.18,
+        "p95": 2087.97,
+        "p99": 2419.68,
+        "mean": 1250.47
+      }
+    },
+    {
+      "mode": "hybrid_cte",
+      "concurrency": 20,
+      "total_requests": 80,
+      "succeeded": 80,
+      "errors": 0,
+      "error_rate": 0.0,
+      "wall_time_s": 9.875,
+      "qps": 8.1,
+      "latency_ms": {
+        "p50": 1800.72,
+        "p95": 4855.83,
+        "p99": 5790.71,
+        "mean": 2045.28
+      }
+    },
+    {
+      "mode": "vector_only",
+      "concurrency": 1,
+      "total_requests": 20,
+      "succeeded": 20,
+      "errors": 0,
+      "error_rate": 0.0,
+      "wall_time_s": 0.339,
+      "qps": 59.06,
+      "latency_ms": {
+        "p50": 16.39,
+        "p95": 25.38,
+        "p99": 26.16,
+        "mean": 16.91
+      }
+    },
+    {
+      "mode": "vector_only",
+      "concurrency": 20,
+      "total_requests": 80,
+      "succeeded": 80,
+      "errors": 0,
+      "error_rate": 0.0,
+      "wall_time_s": 0.278,
+      "qps": 287.77,
+      "latency_ms": {
+        "p50": 67.72,
+        "p95": 75.04,
+        "p99": 82.11,
+        "mean": 67.22
+      }
+    },
+    {
+      "mode": "split_two_queries",
+      "concurrency": 1,
+      "total_requests": 20,
+      "succeeded": 20,
+      "errors": 0,
+      "error_rate": 0.0,
+      "wall_time_s": 14.029,
+      "qps": 1.43,
+      "latency_ms": {
+        "p50": 566.54,
+        "p95": 1625.74,
+        "p99": 2486.23,
+        "mean": 701.32
+      }
+    },
+    {
+      "mode": "split_two_queries",
+      "concurrency": 20,
+      "total_requests": 80,
+      "succeeded": 80,
+      "errors": 0,
+      "error_rate": 0.0,
+      "wall_time_s": 9.088,
+      "qps": 8.8,
+      "latency_ms": {
+        "p50": 1626.72,
+        "p95": 4178.35,
+        "p99": 5013.92,
+        "mean": 1715.56
+      }
+    },
+    {
+      "mode": "vector_only",
+      "concurrency": 50,
+      "total_requests": 150,
+      "succeeded": 150,
+      "errors": 0,
+      "error_rate": 0.0,
+      "wall_time_s": 0.582,
+      "qps": 257.55,
+      "latency_ms": {
+        "p50": 148.0,
+        "p95": 360.11,
+        "p99": 370.16,
+        "mean": 175.96
+      }
+    }
+  ],
+  "explain_analyze_sample_query": "国家法定节假日共多少天",
+  "explain_analyze_plan": []
+}

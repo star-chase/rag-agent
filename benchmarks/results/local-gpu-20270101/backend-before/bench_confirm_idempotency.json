@@ -1,0 +1,252 @@
+{
+  "timestamp": "2027-01-01T15:38:43+0800",
+  "pure_confirm_50x10": {
+    "rounds": 10,
+    "concurrency_per_round": 50,
+    "total_requests": 500,
+    "rounds_passed": 10,
+    "status_counts": {
+      "200": 500
+    },
+    "total_replayed_false": 10,
+    "total_replayed_true": 490,
+    "total_celery_enqueued": 10,
+    "total_audit_logs": 10,
+    "latency_ms": {
+      "p50": 107.14,
+      "p95": 207.82,
+      "p99": 240.74
+    },
+    "per_round": [
+      {
+        "round": 1,
+        "doc_id": 4,
+        "replayed_false": 1,
+        "replayed_true": 49,
+        "celery_enqueued": 1,
+        "audit_logs": 1,
+        "ok": true
+      },
+      {
+        "round": 2,
+        "doc_id": 5,
+        "replayed_false": 1,
+        "replayed_true": 49,
+        "celery_enqueued": 1,
+        "audit_logs": 1,
+        "ok": true
+      },
+      {
+        "round": 3,
+        "doc_id": 6,
+        "replayed_false": 1,
+        "replayed_true": 49,
+        "celery_enqueued": 1,
+        "audit_logs": 1,
+        "ok": true
+      },
+      {
+        "round": 4,
+        "doc_id": 7,
+        "replayed_false": 1,
+        "replayed_true": 49,
+        "celery_enqueued": 1,
+        "audit_logs": 1,
+        "ok": true
+      },
+      {
+        "round": 5,
+        "doc_id": 8,
+        "replayed_false": 1,
+        "replayed_true": 49,
+        "celery_enqueued": 1,
+        "audit_logs": 1,
+        "ok": true
+      },
+      {
+        "round": 6,
+        "doc_id": 9,
+        "replayed_false": 1,
+        "replayed_true": 49,
+        "celery_enqueued": 1,
+        "audit_logs": 1,
+        "ok": true
+      },
+      {
+        "round": 7,
+        "doc_id": 10,
+        "replayed_false": 1,
+        "replayed_true": 49,
+        "celery_enqueued": 1,
+        "audit_logs": 1,
+        "ok": true
+      },
+      {
+        "round": 8,
+        "doc_id": 11,
+        "replayed_false": 1,
+        "replayed_true": 49,
+        "celery_enqueued": 1,
+        "audit_logs": 1,
+        "ok": true
+      },
+      {
+        "round": 9,
+        "doc_id": 12,
+        "replayed_false": 1,
+        "replayed_true": 49,
+        "celery_enqueued": 1,
+        "audit_logs": 1,
+        "ok": true
+      },
+      {
+        "round": 10,
+        "doc_id": 13,
+        "replayed_false": 1,
+        "replayed_true": 49,
+        "celery_enqueued": 1,
+        "audit_logs": 1,
+        "ok": true
+      }
+    ]
+  },
+  "mixed_race_40confirm_10rest_x10": {
+    "rounds": 10,
+    "concurrency_per_round": 50,
+    "total_requests": 500,
+    "rounds_passed": 10,
+    "confirm_status_counts": {
+      "200": 400
+    },
+    "rest_retry_status_counts": {
+      "409": 100
+    },
+    "confirm_won_rounds": 10,
+    "rest_won_rounds": 0,
+    "total_celery_enqueued": 10,
+    "total_audit_logs": 10,
+    "latency_ms": {
+      "p50": 80.76,
+      "p95": 137.67,
+      "p99": 162.29
+    },
+    "per_round": [
+      {
+        "round": 1,
+        "doc_id": 14,
+        "winner": "confirm",
+        "confirm_replayed_false": 1,
+        "confirm_replayed_true": 39,
+        "rest_retry_wins": 0,
+        "celery_enqueued": 1,
+        "audit_logs": 1,
+        "ok": true
+      },
+      {
+        "round": 2,
+        "doc_id": 15,
+        "winner": "confirm",
+        "confirm_replayed_false": 1,
+        "confirm_replayed_true": 39,
+        "rest_retry_wins": 0,
+        "celery_enqueued": 1,
+        "audit_logs": 1,
+        "ok": true
+      },
+      {
+        "round": 3,
+        "doc_id": 16,
+        "winner": "confirm",
+        "confirm_replayed_false": 1,
+        "confirm_replayed_true": 39,
+        "rest_retry_wins": 0,
+        "celery_enqueued": 1,
+        "audit_logs": 1,
+        "ok": true
+      },
+      {
+        "round": 4,
+        "doc_id": 17,
+        "winner": "confirm",
+        "confirm_replayed_false": 1,
+        "confirm_replayed_true": 39,
+        "rest_retry_wins": 0,
+        "celery_enqueued": 1,
+        "audit_logs": 1,
+        "ok": true
+      },
+      {
+        "round": 5,
+        "doc_id": 18,
+        "winner": "confirm",
+        "confirm_replayed_false": 1,
+        "confirm_replayed_true": 39,
+        "rest_retry_wins": 0,
+        "celery_enqueued": 1,
+        "audit_logs": 1,
+        "ok": true
+      },
+      {
+        "round": 6,
+        "doc_id": 19,
+        "winner": "confirm",
+        "confirm_replayed_false": 1,
+        "confirm_replayed_true": 39,
+        "rest_retry_wins": 0,
+        "celery_enqueued": 1,
+        "audit_logs": 1,
+        "ok": true
+      },
+      {
+        "round": 7,
+        "doc_id": 20,
+        "winner": "confirm",
+        "confirm_replayed_false": 1,
+        "confirm_replayed_true": 39,
+        "rest_retry_wins": 0,
+        "celery_enqueued": 1,
+        "audit_logs": 1,
+        "ok": true
+      },
+      {
+        "round": 8,
+        "doc_id": 21,
+        "winner": "confirm",
+        "confirm_replayed_false": 1,
+        "confirm_replayed_true": 39,
+        "rest_retry_wins": 0,
+        "celery_enqueued": 1,
+        "audit_logs": 1,
+        "ok": true
+      },
+      {
+        "round": 9,
+        "doc_id": 22,
+        "winner": "confirm",
+        "confirm_replayed_false": 1,
+        "confirm_replayed_true": 39,
+        "rest_retry_wins": 0,
+        "celery_enqueued": 1,
+        "audit_logs": 1,
+        "ok": true
+      },
+      {
+        "round": 10,
+        "doc_id": 23,
+        "winner": "confirm",
+        "confirm_replayed_false": 1,
+        "confirm_replayed_true": 39,
+        "rest_retry_wins": 0,
+        "celery_enqueued": 1,
+        "audit_logs": 1,
+        "ok": true
+      }
+    ]
+  },
+  "overall": {
+    "total_requests": 1000,
+    "http_500_count": 0,
+    "pg_deadlock_count": 0,
+    "all_rounds_strictly_idempotent": true
+  }
+}

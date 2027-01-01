@@ -1,0 +1,150 @@
+{
+  "hardware": {
+    "cpu_model": "13th Gen Intel(R) Core(TM) i9-13980HX",
+    "cpu_cores": 32,
+    "ram_gb": 15.4,
+    "gpu": {
+      "name": "NVIDIA GeForce RTX 4060 Laptop GPU",
+      "driver_version": "616.64",
+      "memory_total_mib": 8188
+    },
+    "python_version": "3.13.18",
+    "onnxruntime_version": "1.32.0",
+    "onnxruntime_package": "onnxruntime-gpu",
+    "fastembed_package": "fastembed-gpu",
+    "fastembed_version": "0.10.1",
+    "available_providers": [
+      "TensorrtExecutionProvider",
+      "CUDAExecutionProvider",
+      "CPUExecutionProvider"
+    ],
+    "git": {
+      "commit": "7683853",
+      "branch": "HEAD"
+    },
+    "timestamp_utc8": "2027-01-01T16:17:29+0800"
+  },
+  "quality": {
+    "database": "rag_agent_bench",
+    "kb_id": 1,
+    "chunks": 5000,
+    "cand_limit": 25,
+    "top_k": 10,
+    "path": "rag_service._hybrid_search_cte -> rerank_service.rerank (rerank_mode=cross_encoder, rerank_provider=local)",
+    "model": "BAAI/bge-reranker-v2-m3-fp16",
+    "requested_providers": [
+      "CUDAExecutionProvider",
+      "CPUExecutionProvider"
+    ],
+    "embed_active_providers": [
+      "CUDAExecutionProvider",
+      "CPUExecutionProvider"
+    ],
+    "local_max_chars": 0,
+    "threads": 8,
+    "max_concurrency": 1,
+    "hybrid_only_metrics": {
+      "hit_at_1": 0.92,
+      "hit_at_5": 0.97,
+      "hit_at_10": 0.985,
+      "recall_at_1": 0.2777,
+      "recall_at_5": 0.7642,
+      "recall_at_10": 0.9128,
+      "mrr_at_10": 0.9419,
+      "ndcg_at_10": 0.8918
+    },
+    "hybrid_latency_ms": {
+      "p50": 16.0,
+      "p95": 24.59
+    },
+    "configs": [
+      {
+        "rerank_max_tokens": 256,
+        "model": "BAAI/bge-reranker-v2-m3-fp16",
+        "active_providers": [
+          "CUDAExecutionProvider",
+          "CPUExecutionProvider"
+        ],
+        "tokenizer_truncation": {
+          "max_length": 256,
+          "stride": 0,
+          "strategy": "longest_first",
+          "direction": "right"
+        },
+        "warmup_3q_s": 2.665,
+        "fail_soft_count": 0,
+        "metrics": {
+          "hit_at_1": 0.98,
+          "hit_at_5": 0.995,
+          "hit_at_10": 0.995,
+          "recall_at_1": 0.3194,
+          "recall_at_5": 0.8561,
+          "recall_at_10": 0.9541,
+          "mrr_at_10": 0.9875,
+          "ndcg_at_10": 0.9655
+        },
+        "latency_ms": {
+          "rerank_only_p50": 169.53,
+          "rerank_only_p95": 186.77,
+          "total_p50": 186.48,
+          "total_p95": 207.64
+        },
+        "gpu_stats": {
+          "samples": 107,
+          "peak_memory_used_mib": 2169.0,
+          "mean_memory_used_mib": 2169.0,
+          "peak_utilization_gpu_pct": 98.0,
+          "mean_utilization_gpu_pct": 96.4,
+          "max_temperature_c": 87.0,
+          "mean_power_draw_w": 90.9,
+          "peak_power_draw_w": 103.0
+        },
+        "maxrss_mb": 3169.4
+      },
+      {
+        "rerank_max_tokens": 512,
+        "model": "BAAI/bge-reranker-v2-m3-fp16",
+        "active_providers": [
+          "CUDAExecutionProvider",
+          "CPUExecutionProvider"
+        ],
+        "tokenizer_truncation": {
+          "max_length": 512,
+          "stride": 0,
+          "strategy": "longest_first",
+          "direction": "right"
+        },
+        "warmup_3q_s": 0.662,
+        "fail_soft_count": 0,
+        "metrics": {
+          "hit_at_1": 0.98,
+          "hit_at_5": 0.995,
+          "hit_at_10": 0.995,
+          "recall_at_1": 0.3194,
+          "recall_at_5": 0.8583,
+          "recall_at_10": 0.9538,
+          "mrr_at_10": 0.9875,
+          "ndcg_at_10": 0.9661
+        },
+        "latency_ms": {
+          "rerank_only_p50": 233.57,
+          "rerank_only_p95": 301.48,
+          "total_p50": 249.78,
+          "total_p95": 327.71
+        },
+        "gpu_stats": {
+          "samples": 152,
+          "peak_memory_used_mib": 2169.0,
+          "mean_memory_used_mib": 2169.0,
+          "peak_utilization_gpu_pct": 99.0,
+          "mean_utilization_gpu_pct": 97.2,
+          "max_temperature_c": 88.0,
+          "mean_power_draw_w": 88.5,
+          "peak_power_draw_w": 102.3
+        },
+        "maxrss_mb": 3169.4
+      }
+    ]
+  },
+  "updated_at": "2027-01-01T16:17:29+0800"
+}

@@ -1,0 +1,147 @@
+{
+  "timestamp": "2027-01-01T15:53:35+0800",
+  "dataset": {
+    "name": "C-MTEB/DuRetrieval",
+    "qrels": "C-MTEB/DuRetrieval-qrels (dev)",
+    "source": "https://huggingface.co/datasets/C-MTEB/DuRetrieval",
+    "seed": 42,
+    "num_chunks": 5000,
+    "num_queries": 200,
+    "cand_limit": 15,
+    "top_k": 10,
+    "rrf_k": 60
+  },
+  "models": {
+    "embedding": "BAAI/bge-small-zh-v1.5",
+    "embedding_native_dim": 512,
+    "schema_vector_dim": 1024,
+    "embedding_padding_note": "L2-normalized 512-dim vectors zero-padded to 1024-dim to match chunks.embedding vector(1024) schema with exact cosine similarity equivalence",
+    "reranker": "BAAI/bge-reranker-v2-m3-int8",
+    "reranker_truncation_chars": 384,
+    "reranker_requested_providers": [
+      "CUDAExecutionProvider",
+      "CPUExecutionProvider"
+    ],
+    "reranker_active_providers": [
+      "CUDAExecutionProvider",
+      "CPUExecutionProvider"
+    ]
+  },
+  "hardware": {
+    "cpu_model": "13th Gen Intel(R) Core(TM) i9-13980HX",
+    "cpu_cores": 32,
+    "ram_gb": 15.4,
+    "gpu": {
+      "name": "NVIDIA GeForce RTX 4060 Laptop GPU",
+      "driver_version": "616.64",
+      "memory_total_mib": 8188
+    },
+    "python_version": "3.13.18",
+    "onnxruntime_version": "1.32.0",
+    "onnxruntime_package": "onnxruntime-gpu",
+    "fastembed_package": "fastembed-gpu",
+    "fastembed_version": "0.10.1",
+    "available_providers": [
+      "TensorrtExecutionProvider",
+      "CUDAExecutionProvider",
+      "CPUExecutionProvider"
+    ],
+    "git": {
+      "commit": "b49dea5",
+      "branch": "HEAD"
+    },
+    "timestamp_utc8": "2027-01-01T15:53:35+0800"
+  },
+  "database": {
+    "postgres": "PostgreSQL 16.16",
+    "pgvector": "1.0.0 (HNSW cosine + iterative_scan=relaxed_order)",
+    "pg_jieba": "1.1.1 (GIN to_tsvector('jiebacfg', content))"
+  },
+  "modes": {
+    "vector_only": {
+      "metrics": {
+        "hit_at_1": 0.95,
+        "hit_at_5": 0.99,
+        "hit_at_10": 0.99,
+        "recall_at_1": 0.3013,
+        "recall_at_5": 0.8183,
+        "recall_at_10": 0.9265,
+        "mrr_at_10": 0.9658,
+        "ndcg_at_10": 0.9305
+      },
+      "latency_ms": {
+        "p50": 23.88,
+        "p95": 31.19,
+        "mean": 25.02
+      }
+    },
+    "keyword_only": {
+      "metrics": {
+        "hit_at_1": 0.835,
+        "hit_at_5": 0.9,
+        "hit_at_10": 0.92,
+        "recall_at_1": 0.2433,
+        "recall_at_5": 0.6199,
+        "recall_at_10": 0.7125,
+        "mrr_at_10": 0.8684,
+        "ndcg_at_10": 0.7324
+      },
+      "latency_ms": {
+        "p50": 6.59,
+        "p95": 10.75,
+        "mean": 7.02
+      }
+    },
+    "hybrid_rrf_cte": {
+      "metrics": {
+        "hit_at_1": 0.925,
+        "hit_at_5": 0.98,
+        "hit_at_10": 0.99,
+        "recall_at_1": 0.2827,
+        "recall_at_5": 0.7661,
+        "recall_at_10": 0.9138,
+        "mrr_at_10": 0.9494,
+        "ndcg_at_10": 0.8957
+      },
+      "latency_ms": {
+        "p50": 29.01,
+        "p95": 43.44,
+        "mean": 29.87
+      }
+    },
+    "hybrid_rrf_cross_encoder": {
+      "metrics": {
+        "hit_at_1": 0.975,
+        "hit_at_5": 0.99,
+        "hit_at_10": 0.99,
+        "recall_at_1": 0.3181,
+        "recall_at_5": 0.8479,
+        "recall_at_10": 0.9399,
+        "mrr_at_10": 0.9825,
+        "ndcg_at_10": 0.955
+      },
+      "latency_ms": {
+        "total_p50": 4004.29,
+        "total_p95": 4516.15,
+        "total_mean": 3961.76,
+        "ce_only_p50": 3979.15,
+        "ce_only_p95": 4485.69,
+        "ce_only_mean": 3931.89,
+        "active_providers": [
+          "CUDAExecutionProvider",
+          "CPUExecutionProvider"
+        ],
+        "gpu_stats": {
+          "samples": 2413,
+          "peak_memory_used_mib": 708.0,
+          "mean_memory_used_mib": 627.1,
+          "peak_utilization_gpu_pct": 65.0,
+          "mean_utilization_gpu_pct": 28.2,
+          "max_temperature_c": 53.0,
+          "mean_power_draw_w": 11.5,
+          "peak_power_draw_w": 19.6
+        }
+      }
+    }
+  }
+}

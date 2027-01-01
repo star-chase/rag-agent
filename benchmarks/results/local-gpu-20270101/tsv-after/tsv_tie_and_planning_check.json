@@ -1,0 +1,159 @@
+{
+  "tie_check": {
+    "kb_id": 1,
+    "new_queries": 200,
+    "queries_with_tie_at_rank_1": 12,
+    "queries_with_any_tie_in_top10": 161,
+    "queries_with_tie_across_top5_boundary": 58,
+    "queries_with_tie_across_top10_boundary": 97,
+    "hit_at_1_if_rank1_tie_best": 0.845,
+    "hit_at_1_if_rank1_tie_worst": 0.83,
+    "rank1_mixed_relevance_tie_examples": [
+      {
+        "query": "连体马桶盖怎么拆下来",
+        "score": 0.020264236256480217,
+        "tied_pids_relevant": [
+          {
+            "pid": "1bd6594409e3169ac9ccfbd42ecf3069",
+            "relevant": false
+          },
+          {
+            "pid": "b7d972bba6fdee41e9558a620c1a4743",
+            "relevant": false
+          },
+          {
+            "pid": "93248afe455f6c3ffa8e48f5f6703172",
+            "relevant": true
+          }
+        ]
+      },
+      {
+        "query": "泽拉图如何逃离神庙",
+        "score": 0.01519817765802145,
+        "tied_pids_relevant": [
+          {
+            "pid": "e8207a668fa5ef11882c3f762dd04602",
+            "relevant": false
+          },
+          {
+            "pid": "e53a4190177b98dc9bd362b87d3bae1c",
+            "relevant": false
+          },
+          {
+            "pid": "7f508241884496f6cc74fd654c0c3206",
+            "relevant": false
+          },
+          {
+            "pid": "2700963a861015120c5c626078545d04",
+            "relevant": false
+          },
+          {
+            "pid": "4061b1c1f8b995429e13f75a668f2aa0",
+            "relevant": false
+          },
+          {
+            "pid": "49aba9ccfd8711ad0537f5bf13bbf2d5",
+            "relevant": false
+          },
+          {
+            "pid": "924169bb0c94a23cf4e2597bebf891ee",
+            "relevant": false
+          },
+          {
+            "pid": "06fc1597fe2dfc4881798d7cac3e526a",
+            "relevant": true
+          },
+          {
+            "pid": "31801081b625edac5b04fa52177c75dc",
+            "relevant": false
+          },
+          {
+            "pid": "d4e11752d9271eccf8d185f2811b3707",
+            "relevant": false
+          },
+          {
+            "pid": "5ef5a1fa1b540ec4ee48ea22d61b5c00",
+            "relevant": false
+          },
+          {
+            "pid": "d738b5a5fc915c0fa0e038eaafbd671e",
+            "relevant": false
+          },
+          {
+            "pid": "35013cd839aa5d9c0cc3f8e906aea07d",
+            "relevant": false
+          },
+          {
+            "pid": "12729c268213ecf0cb210971cf93e9e1",
+            "relevant": false
+          },
+          {
+            "pid": "755151b44c28f8401ec6529330aaa754",
+            "relevant": false
+          },
+          {
+            "pid": "9a86927e6fa332bbd93529998090bf65",
+            "relevant": false
+          }
+        ]
+      },
+      {
+        "query": "ps不能批处理",
+        "score": 0.045594532042741776,
+        "tied_pids_relevant": [
+          {
+            "pid": "16865964a0d5be2e46837b10c98987fc",
+            "relevant": true
+          },
+          {
+            "pid": "60f2dd0683c4b35e7088f4dc01ab9d49",
+            "relevant": false
+          }
+        ]
+      }
+    ],
+    "old_expression_queries_compared": 20,
+    "old_expression_top10_differences": 0,
+    "old_expression_timeouts_or_errors": 0
+  },
+  "planning": {
+    "simple_select_fresh_session": [],
+    "select_1": [
+      "Planning Time: 0.035 ms",
+      "Execution Time: 0.021 ms"
+    ],
+    "simple_chunks_select": [
+      "Planning Time: 0.616 ms",
+      "Execution Time: 0.039 ms"
+    ],
+    "query_terms_only": [
+      "Planning Time: 662.956 ms",
+      "Execution Time: 0.015 ms"
+    ],
+    "keyword_repeated_same_session": [
+      "Planning Time: 683.806 ms",
+      "Execution Time: 0.084 ms",
+      "Planning Time: 0.177 ms",
+      "Execution Time: 0.028 ms",
+      "Planning Time: 0.224 ms",
+      "Execution Time: 0.038 ms"
+    ],
+    "keyword_prepared_generic": [
+      "Planning Time: 661.716 ms",
+      "Execution Time: 0.672 ms",
+      "Planning Time: 0.009 ms",
+      "Execution Time: 0.572 ms"
+    ],
+    "keyword_without_lateral": [
+      "Planning Time: 0.690 ms",
+      "Execution Time: 0.055 ms"
+    ]
+  },
+  "app_keyword_same_session_ms": [
+    3.41,
+    0.65,
+    0.6,
+    0.62,
+    0.6
+  ]
+}

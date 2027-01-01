@@ -1,0 +1,146 @@
+{
+  "timestamp": "2027-01-01T15:27:25+0800",
+  "dataset": {
+    "name": "C-MTEB/DuRetrieval",
+    "qrels": "C-MTEB/DuRetrieval-qrels (dev)",
+    "source": "https://huggingface.co/datasets/C-MTEB/DuRetrieval",
+    "seed": 42,
+    "num_chunks": 5000,
+    "num_queries": 200,
+    "cand_limit": 15,
+    "top_k": 10,
+    "rrf_k": 60
+  },
+  "models": {
+    "embedding": "BAAI/bge-small-zh-v1.5",
+    "embedding_native_dim": 512,
+    "schema_vector_dim": 1024,
+    "embedding_padding_note": "L2-normalized 512-dim vectors zero-padded to 1024-dim to match chunks.embedding vector(1024) schema with exact cosine similarity equivalence",
+    "embedding_requested_providers": [
+      "CPUExecutionProvider"
+    ],
+    "reranker": "BAAI/bge-reranker-v2-m3-int8",
+    "reranker_truncation_chars": 384,
+    "reranker_requested_providers": [
+      "CPUExecutionProvider"
+    ],
+    "reranker_active_providers": [
+      "CPUExecutionProvider"
+    ]
+  },
+  "hardware": {
+    "cpu_model": "13th Gen Intel(R) Core(TM) i9-13980HX",
+    "cpu_cores": 32,
+    "ram_gb": 15.4,
+    "gpu": {
+      "name": "NVIDIA GeForce RTX 4060 Laptop GPU",
+      "driver_version": "616.64",
+      "memory_total_mib": 8188
+    },
+    "python_version": "3.13.18",
+    "onnxruntime_version": "1.32.0",
+    "onnxruntime_package": "onnxruntime",
+    "fastembed_package": "fastembed",
+    "fastembed_version": "0.10.1",
+    "available_providers": [
+      "AzureExecutionProvider",
+      "CPUExecutionProvider"
+    ],
+    "git": {
+      "commit": "7e716d3",
+      "branch": "HEAD"
+    },
+    "timestamp_utc8": "2027-01-01T15:27:25+0800"
+  },
+  "database": {
+    "postgres": "PostgreSQL 16.16",
+    "pgvector": "1.0.0 (HNSW cosine + iterative_scan=relaxed_order)",
+    "pg_jieba": "1.1.1 (GIN to_tsvector('jiebacfg', content))"
+  },
+  "modes": {
+    "vector_only": {
+      "metrics": {
+        "hit_at_1": 0.95,
+        "hit_at_5": 0.99,
+        "hit_at_10": 0.99,
+        "recall_at_1": 0.3013,
+        "recall_at_5": 0.8183,
+        "recall_at_10": 0.9265,
+        "mrr_at_10": 0.9658,
+        "ndcg_at_10": 0.9306
+      },
+      "latency_ms": {
+        "p50": 18.4,
+        "p95": 21.55,
+        "mean": 18.87
+      }
+    },
+    "keyword_only": {
+      "metrics": {
+        "hit_at_1": 0.835,
+        "hit_at_5": 0.9,
+        "hit_at_10": 0.93,
+        "recall_at_1": 0.2433,
+        "recall_at_5": 0.6192,
+        "recall_at_10": 0.7234,
+        "mrr_at_10": 0.8695,
+        "ndcg_at_10": 0.7362
+      },
+      "latency_ms": {
+        "p50": 87.65,
+        "p95": 471.24,
+        "mean": 151.56
+      }
+    },
+    "hybrid_rrf_cte": {
+      "metrics": {
+        "hit_at_1": 0.93,
+        "hit_at_5": 0.98,
+        "hit_at_10": 0.99,
+        "recall_at_1": 0.2877,
+        "recall_at_5": 0.7705,
+        "recall_at_10": 0.9146,
+        "mrr_at_10": 0.953,
+        "ndcg_at_10": 0.8982
+      },
+      "latency_ms": {
+        "p50": 108.04,
+        "p95": 472.72,
+        "mean": 170.26
+      }
+    },
+    "hybrid_rrf_cross_encoder": {
+      "metrics": {
+        "hit_at_1": 0.975,
+        "hit_at_5": 0.99,
+        "hit_at_10": 0.99,
+        "recall_at_1": 0.3144,
+        "recall_at_5": 0.8469,
+        "recall_at_10": 0.9393,
+        "mrr_at_10": 0.9825,
+        "ndcg_at_10": 0.9532
+      },
+      "latency_ms": {
+        "total_p50": 2942.98,
+        "total_p95": 3646.8,
+        "total_mean": 2941.34,
+        "ce_only_p50": 2795.55,
+        "ce_only_p95": 3423.19,
+        "ce_only_mean": 2771.08,
+        "active_providers": [
+          "CPUExecutionProvider"
+        ],
+        "gpu_stats": {
+          "samples": 1475,
+          "peak_memory_used_mib": 0.0,
+          "mean_memory_used_mib": 0.0,
+          "peak_utilization_gpu_pct": 0.0,
+          "mean_utilization_gpu_pct": 0.0,
+          "max_temperature_c": 52.0,
+          "mean_power_draw_w": 8.2,
+          "peak_power_draw_w": 17.8
+        }
+      }
+    }
+  }
+}
