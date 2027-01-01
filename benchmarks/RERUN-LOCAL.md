@@ -519,7 +519,7 @@ save backend-latest bench_sse_pool.json bench_confirm_idempotency.json
 | 纯确认 10×50 | 500 | 200 × 500 | 10 | 10 | 90.46 / 164.82 / 193.85 |
 | 混合 10×(40 confirm + 10 retry) | 500 | confirm 200 × 400；retry 409 × 100 | 10 | 10 | 53.62 / 93.29 / 106.06 |
 
-报告 2.3 把混合场景延迟写成 57.92 / 99.37 / 114.32 ms，与 JSON 不一致，以 JSON 为准。报告 1.2 把纯精排 P95 写成 2,824.85 ms，`rag_eval_public.json` 中是 4352.90 ms，也以 JSON 为准。
+（已修正）报告 2.3 混合场景延迟和 1.2 纯精排 P95 原先与 JSON 不一致，已于 2027-01-01 按 JSON 改为 53.62 / 93.29 / 106.06 ms 和 4,352.90 ms。
 
 ### 4.3 50k 初始压测（报告 2.2）
 
