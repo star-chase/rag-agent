@@ -127,7 +127,8 @@
       "total_p95_ms": 15546.1,
       "retrieval_p50_ms": 1271,
       "rerank_p50_ms": 95,
-      "avg_tokens": 936.3
+      "avg_tokens": 936.3,
+      "answerable_false_refusal_rate": 0.0
     },
     "long_doc_4": {
       "count": 4,
@@ -147,7 +148,8 @@
       "retrieval_p50_ms": 1150,
       "rerank_p50_ms": 43,
       "avg_tokens": 1523.5,
-      "top1_section_hit_rate": 1.0
+      "top1_section_hit_rate": 1.0,
+      "answerable_false_refusal_rate": 0.0
     },
     "typo_answerable_4": {
       "count": 4,
@@ -167,7 +169,8 @@
       "retrieval_p50_ms": 1367,
       "rerank_p50_ms": 123,
       "avg_tokens": 877.2,
-      "rewritten_count": 1
+      "rewritten_count": 1,
+      "answerable_false_refusal_rate": 0.0
     },
     "all_answerable_26": {
       "count": 26,
@@ -186,7 +189,8 @@
       "total_p95_ms": 15603.8,
       "retrieval_p50_ms": 1288,
       "rerank_p50_ms": 121,
-      "avg_tokens": 927.2
+      "avg_tokens": 927.2,
+      "answerable_false_refusal_rate": 0.0
     },
     "standard_unanswerable_6": {
       "count": 6,
@@ -566,7 +570,7 @@
         "fact_coverage": 0.5,
         "has_citation": true,
         "citation_bounds_ok": true,
-        "refused": true,
+        "refused": false,
         "ttft_ms": 10774.6,
         "total_ms": 11521.6,
         "answer_preview": "- **自评**：需在考核周期结束后 **5 个工作日内**提交。[1]\n- **绩效面谈**：知识库仅说明其由主管与员工**一对一进行**，未规定具体时间；关于绩效面谈的时间要求，知识库中没有相关信息。[1]\n\n**参考资料**\n[1] performance.md（绩效考核周期）",
@@ -643,7 +647,7 @@
         "fact_coverage": 1.0,
         "has_citation": true,
         "citation_bounds_ok": true,
-        "refused": true,
+        "refused": false,
         "ttft_ms": 6031.5,
         "total_ms": 7774.4,
         "answer_preview": "根据知识库中的培训制度，两项报销规则如下：[1]\n\n**1. 学习补贴**\n- 额度：每位员工每年 **3000 元**。\n- 用途：可用于购买**书籍、在线课程、技术会议门票**。\n- 报销要求：需**提供发票**，并**填写学习总结**。\n\n**2. 外部认证考试**\n- 报销条件：**考试通过后**，报名费可**全额报销**（未通过是否可报，片段中未提及）。\n- 申请时限：需在**考试结束后 15 个工作日内**提交申请。\n\n两者",

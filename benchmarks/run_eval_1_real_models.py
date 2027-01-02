@@ -43,8 +43,10 @@ from benchmarks._eval_stack import (  # noqa: E402
 
 GOLDEN_CORPUS = ROOT / "evals" / "golden" / "corpus"
 GOLDEN_QUERIES = ROOT / "evals" / "golden" / "queries.jsonl"
-REFUSAL_RE = re.compile(
-    r"(?:没有|未|无|暂无).{0,20}(?:相关信息|检索到|找到|提及|提到|包含|记录|规定)|无法(?:告知|确认|确定|回答|从)"
+REFUSAL_LEAD_RE = re.compile(
+    r"^(?:抱歉[，,\s]*)?(?:根据(?:当前|现有|提供的)?(?:知识库|检索|参考)?(?:资料|内容|片段)?[，,\s]*)?"
+    r"(?:(?:知识库|现有(?:知识)?片段|检索结果|参考资料)?中?(?:没有|暂未|未|无|暂无).{0,24}(?:相关信息|检索到|找到|提及|提到|包含|涉及|说明|规定|具体方法|可确认)"
+    r"|[^，,]{0,20}无法.{0,4}(?:告知|确认|确定|回答|从))"
 )
 
 
@@ -79,7 +81,11 @@ def fact_coverage(answer: str, expected_facts: list[str]) -> float | None:
 
 
 def is_refusal(answer: str) -> bool:
-    return bool(REFUSAL_RE.search(answer or ""))
+    text = (answer or "").strip().lstrip("*-#> \t")
+    if not text:
+        return False
+    first_sent = re.split(r"[。！？\n]", text, maxsplit=1)[0].strip()
+    return bool(REFUSAL_LEAD_RE.search(first_sent))
 
 
 def check_citations(answer: str, num_sources: int) -> tuple[bool, bool]:
@@ -270,6 +276,7 @@ async def run(agent_only: bool = False) -> None:
                         "mrr_5": round(statistics.mean(r["mrr_5"] for r in rows), 4) if rows and rows[0]["mrr_5"] is not None else None,
                         "ndcg_5": round(statistics.mean(r["ndcg_5"] for r in rows), 4) if rows and rows[0]["ndcg_5"] is not None else None,
                         "answer_fact_coverage": round(statistics.mean(fcs), 4) if fcs else None,
+                        "answerable_false_refusal_rate": round(sum(1 for r in rows if r["refused"]) / max(1, len(rows)), 4),
                         "citation_format_rate": round(sum(1 for r in rows if r["has_citation"]) / max(1, len(rows)), 4),
                         "citation_bounds_valid_rate": round(sum(1 for r in rows if r["citation_bounds_ok"]) / max(1, len(rows)), 4),
                         "ttft_p50_ms": percentile(ttfts, 50),

@@ -63,21 +63,10 @@ from benchmarks.run_rag_eval import BGE_ZH_QUERY_PREFIX, EMBED_MODEL, pad_to_102
 from benchmarks.run_rerank_holdout_eval import build_holdout_split  # noqa: E402
 
 NUM_EVAL_QUERIES = 100
-REFUSAL_PATTERNS = (
-    "没有相关信息",
-    "未提及",
-    "没有提到",
-    "无法从",
-    "不包含",
-    "没有找到",
-    "暂无相关",
-    "未找到",
-    "没有检索到",
-    "未检索到",
-    "无法告知",
-    "无法确定",
-    "未提供",
-    "无相关",
+REFUSAL_LEAD_RE = re.compile(
+    r"^(?:抱歉[，,\s]*)?(?:根据(?:当前|现有|提供的)?(?:知识库|检索|参考)?(?:资料|内容|片段)?[，,\s]*)?"
+    r"(?:(?:知识库|现有(?:知识)?片段|检索结果|参考资料)?中?(?:没有|暂未|未|无|暂无).{0,24}(?:相关信息|检索到|找到|提及|提到|包含|涉及|说明|规定|具体方法|可确认)"
+    r"|[^，,]{0,20}无法.{0,4}(?:告知|确认|确定|回答|从))"
 )
 OUT_OF_DOMAIN_QUERIES = [
     "星辰科技有限公司2027年火星驻勤津贴标准是多少元？",
@@ -216,7 +205,11 @@ def check_citations(answer: str, num_sources: int) -> tuple[bool, bool]:
 
 
 def is_refusal(answer: str) -> bool:
-    return any(p in answer for p in REFUSAL_PATTERNS)
+    text = (answer or "").strip().lstrip("*-#> \t")
+    if not text:
+        return False
+    first_sent = re.split(r"[。！？\n]", text, maxsplit=1)[0].strip()
+    return bool(REFUSAL_LEAD_RE.search(first_sent))
 
 
 async def judge_answer_cross_vendor(
@@ -491,6 +484,9 @@ async def main() -> None:
                 },
                 "generation_compliance": {
                     "non_refused_answer_rate": round(len(non_refused) / max(1, len(ok_rows)), 4),
+                    "answerable_false_refusal_rate": round(
+                        sum(1 for r in ok_rows if r["refused"]) / max(1, len(ok_rows)), 4
+                    ),
                     "citation_format_rate_on_answered": round(
                         sum(1 for r in non_refused if r["has_citation"]) / max(1, len(non_refused)), 4
                     ),
