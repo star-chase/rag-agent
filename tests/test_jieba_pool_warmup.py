@@ -1,7 +1,6 @@
 """连接池配置与 pg_jieba 预热。"""
 import os
 
-import pytest
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlalchemy.pool import NullPool
 
