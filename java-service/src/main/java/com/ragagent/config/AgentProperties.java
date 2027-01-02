@@ -275,7 +275,7 @@ public class AgentProperties {
         private float cbFailureRateThreshold = 50.0f;
         private float cbSlowCallRateThreshold = 80.0f;
         @Min(100)
-        private long cbSlowCallDurationMs = 15000;
+        private long cbSlowCallDurationMs = 45000;
         @Min(1)
         private long cbWaitOpenSeconds = 30;
         @Min(1)

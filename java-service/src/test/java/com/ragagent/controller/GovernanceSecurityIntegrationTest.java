@@ -290,6 +290,36 @@ class GovernanceSecurityIntegrationTest {
                     .contains("pii_redaction")
                     .contains("invalid_citation");
 
+            // 验证第 2 轮多轮追问透传 history 时同样对历史消息做 PII 外发脱敏（零明文二次外泄）
+            mockAiServer.enqueue(new MockResponse()
+                    .setHeader("Content-Type", "application/json")
+                    .setBody("{\"standalone_question\":\"年假天数\",\"is_follow_up\":false}"));
+            mockAiServer.enqueue(new MockResponse()
+                    .setHeader("Content-Type", "application/json")
+                    .setBody("""
+                            {
+                              "answer": "年假为 10 天 [1]。",
+                              "sources": [{"chunk_id": 1, "document_id": 1, "filename": "hr.md", "score": 0.9}],
+                              "refused": false,
+                              "usage": {"prompt_tokens": 30, "completion_tokens": 10, "total_tokens": 40}
+                            }
+                            """));
+            mockMvc.perform(post("/api/v1/conversations/" + tenant.convId() + "/ask")
+                            .header(HttpHeaders.AUTHORIZATION, tenant.token())
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"question\":\"顺便再查下年假天数\"}"))
+                    .andExpect(status().isOk());
+            for (int i = 0; i < 2; i++) {
+                RecordedRequest turn2Req = mockAiServer.takeRequest(3, TimeUnit.SECONDS);
+                if (turn2Req != null) {
+                    String turn2Body = turn2Req.getBody().readUtf8();
+                    assertThat(turn2Body)
+                            .doesNotContain("13812345678")
+                            .doesNotContain("11010519491231002X")
+                            .doesNotContain("bob@corp.com");
+                }
+            }
+
             // 2) block 模式下直接返回 400 且不向 Python 发任何请求
             ragProperties.getGuardrail().setInjectionMode("block");
             int reqBefore = mockAiServer.getRequestCount();

@@ -289,10 +289,13 @@ public class AgentService {
             if (recentDesc != null) {
                 for (int i = recentDesc.size() - 1; i >= 0; i--) {
                     MessageEntity m = recentDesc.get(i);
+                    String safeContent = guardrailService != null
+                            ? guardrailService.redactForEgress(m.getContent())
+                            : m.getContent();
                     if ("user".equals(m.getRole())) {
-                        messages.add(LlmMessage.user(m.getContent()));
+                        messages.add(LlmMessage.user(safeContent));
                     } else if ("assistant".equals(m.getRole())) {
-                        messages.add(LlmMessage.assistant(m.getContent()));
+                        messages.add(LlmMessage.assistant(safeContent));
                     }
                 }
             }

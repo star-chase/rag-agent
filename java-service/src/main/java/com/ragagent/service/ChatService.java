@@ -802,7 +802,10 @@ public class ChatService {
         List<HistoryTurn> history = new ArrayList<>(recentDesc.size());
         for (int i = recentDesc.size() - 1; i >= 0; i--) {
             MessageEntity m = recentDesc.get(i);
-            history.add(new HistoryTurn(m.getRole(), m.getContent()));
+            String safeContent = guardrailService != null
+                    ? guardrailService.redactForEgress(m.getContent())
+                    : m.getContent();
+            history.add(new HistoryTurn(m.getRole(), safeContent));
         }
         return history;
     }

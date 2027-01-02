@@ -64,7 +64,7 @@ class Settings(BaseSettings):
     llm_cb_min_calls: int = 5
     llm_cb_failure_threshold: float = 0.5
     llm_cb_slow_threshold: float = 0.8
-    llm_cb_slow_duration_seconds: float = 15.0
+    llm_cb_slow_duration_seconds: float = 45.0
     llm_cb_open_seconds: float = 30.0
     llm_cb_half_open_calls: int = 3
 

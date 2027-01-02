@@ -474,6 +474,7 @@ async def chat_stream_with_meta(
             total_attempts += 1
             attempt_start = time.perf_counter()
             first_delta_sent = False
+            first_delta_latency_s: float | None = None
             collected: list[str] = []
             stream_usage: LlmUsage | None = None
             payload = {
@@ -533,13 +534,16 @@ async def chat_stream_with_meta(
                             if piece:
                                 if not first_delta_sent:
                                     first_delta_sent = True
+                                    first_delta_latency_s = time.perf_counter() - attempt_start
                                     if meta is not None:
                                         meta.ttft_ms = int((time.perf_counter() - started) * 1000)
                                 collected.append(piece)
                                 yield piece
 
                 duration_s = time.perf_counter() - attempt_start
-                cb.record_success(duration_s)
+                # 流式调用按首字延迟 (TTFT) 评估慢调用，避免长回复或深度推理模型正常输出时误触熔断
+                cb_latency_s = first_delta_latency_s if first_delta_latency_s is not None else duration_s
+                cb.record_success(cb_latency_s)
                 _record_metric(target.name, target.model, tier, "success", fallback_used)
                 if meta is not None:
                     meta.model = target.model

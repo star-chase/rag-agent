@@ -116,6 +116,15 @@ public class GuardrailService {
         return new InputInspection(sanitized, List.copyOf(flags), injectionDetected, piiRedacted);
     }
 
+    /** 外发至外部 LLM 的历史消息/工具结果 PII 脱敏（保留本地 DB 原文用于本人前端回看）。 */
+    public String redactForEgress(String text) {
+        Guardrail cfg = properties.getGuardrail();
+        if (cfg == null || !cfg.isEnabled() || !cfg.isPiiRedactionEnabled() || text == null || text.isBlank()) {
+            return text;
+        }
+        return piiRedactor.redact(text).redactedText();
+    }
+
     /** 检查模型输出中的引用编号是否忠实于检索片段数量。 */
     public OutputInspection inspectOutput(String answer, int sourceCount) {
         Guardrail cfg = properties.getGuardrail();

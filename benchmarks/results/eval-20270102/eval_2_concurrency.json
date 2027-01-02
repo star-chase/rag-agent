@@ -1,0 +1,220 @@
+{
+  "checked_at": "2027-01-02T11:38:21+0800",
+  "tier_a_backend_high_concurrency": {
+    "methodology": "Real Java Spring Boot (Hikari pool=20) + Real Python FastAPI + Real PG16 (HNSW + pg_jieba GIN) + Real Redis 7 + Real RTX 4060 GPU FP16 local reranker + Deterministic local Mock LLM (20ms TTFT, 4 chunks). EMBEDDING_MODE=fake used in Tier A to isolate backend concurrency from upstream Embedding RPM limits; QA_CACHE_TTL_SECONDS=0 and unique questions ensure 0% cache hit.",
+    "sse_concurrency_ladder": [
+      {
+        "concurrency": 10,
+        "total_requests": 30,
+        "succeeded": 30,
+        "failed": 0,
+        "success_rate": 1.0,
+        "status_counts": {
+          "200": 30
+        },
+        "wall_seconds": 2.175,
+        "qps": 13.8,
+        "ttft_p50_ms": 608.2,
+        "ttft_p95_ms": 809.2,
+        "ttft_p99_ms": 875.1,
+        "total_p50_ms": 648.0,
+        "total_p95_ms": 853.6,
+        "total_p99_ms": 914.7,
+        "samples": 14,
+        "hikari_active_peak": 0,
+        "hikari_pending_peak": 0,
+        "hikari_idle_peak": 5
+      },
+      {
+        "concurrency": 30,
+        "total_requests": 60,
+        "succeeded": 60,
+        "failed": 0,
+        "success_rate": 1.0,
+        "status_counts": {
+          "200": 60
+        },
+        "wall_seconds": 4.203,
+        "qps": 14.28,
+        "ttft_p50_ms": 1936.1,
+        "ttft_p95_ms": 2028.9,
+        "ttft_p99_ms": 2230.0,
+        "total_p50_ms": 1976.2,
+        "total_p95_ms": 2068.4,
+        "total_p99_ms": 2282.1,
+        "samples": 26,
+        "hikari_active_peak": 6,
+        "hikari_pending_peak": 5,
+        "hikari_idle_peak": 7
+      },
+      {
+        "concurrency": 50,
+        "total_requests": 100,
+        "succeeded": 100,
+        "failed": 0,
+        "success_rate": 1.0,
+        "status_counts": {
+          "200": 100
+        },
+        "wall_seconds": 6.885,
+        "qps": 14.52,
+        "ttft_p50_ms": 3229.4,
+        "ttft_p95_ms": 3381.9,
+        "ttft_p99_ms": 3493.0,
+        "total_p50_ms": 3268.0,
+        "total_p95_ms": 3428.7,
+        "total_p99_ms": 3537.4,
+        "samples": 43,
+        "hikari_active_peak": 0,
+        "hikari_pending_peak": 0,
+        "hikari_idle_peak": 8
+      },
+      {
+        "concurrency": 100,
+        "total_requests": 150,
+        "succeeded": 150,
+        "failed": 0,
+        "success_rate": 1.0,
+        "status_counts": {
+          "200": 150
+        },
+        "wall_seconds": 10.255,
+        "qps": 14.63,
+        "ttft_p50_ms": 5161.3,
+        "ttft_p95_ms": 6666.5,
+        "ttft_p99_ms": 7067.9,
+        "total_p50_ms": 5201.6,
+        "total_p95_ms": 6708.9,
+        "total_p99_ms": 7115.4,
+        "samples": 64,
+        "hikari_active_peak": 4,
+        "hikari_pending_peak": 0,
+        "hikari_idle_peak": 10
+      }
+    ],
+    "confirm_retry_race": {
+      "rounds": 5,
+      "concurrency_per_round": 50,
+      "total_requests": 250,
+      "total_http_500": 0,
+      "all_strictly_single_winner": true,
+      "all_strictly_single_outbox_event": true,
+      "per_round": [
+        {
+          "round": 1,
+          "doc_id": 14,
+          "http_500": 0,
+          "confirm_first_winners": 1,
+          "retry_winners": 0,
+          "total_state_winners": 1,
+          "outbox_events_created": 1
+        },
+        {
+          "round": 2,
+          "doc_id": 15,
+          "http_500": 0,
+          "confirm_first_winners": 1,
+          "retry_winners": 0,
+          "total_state_winners": 1,
+          "outbox_events_created": 1
+        },
+        {
+          "round": 3,
+          "doc_id": 16,
+          "http_500": 0,
+          "confirm_first_winners": 1,
+          "retry_winners": 0,
+          "total_state_winners": 1,
+          "outbox_events_created": 1
+        },
+        {
+          "round": 4,
+          "doc_id": 17,
+          "http_500": 0,
+          "confirm_first_winners": 1,
+          "retry_winners": 0,
+          "total_state_winners": 1,
+          "outbox_events_created": 1
+        },
+        {
+          "round": 5,
+          "doc_id": 18,
+          "http_500": 0,
+          "confirm_first_winners": 1,
+          "retry_winners": 0,
+          "total_state_winners": 1,
+          "outbox_events_created": 1
+        }
+      ]
+    }
+  },
+  "tier_b_live_ark_concurrency": {
+    "methodology": "100% Real End-to-End Live Volcengine Ark Agent Plan probe: Java SSE -> Python FastAPI -> doubao-embedding-vision-251215 + PG16 hybrid CTE + RTX 4060 FP16 rerank + kimi-k3.1-pro (Fallback=doubao-seed-2.1-lite).",
+    "live_sse_ladder": [
+      {
+        "concurrency": 1,
+        "total_requests": 3,
+        "succeeded": 3,
+        "failed": 0,
+        "success_rate": 1.0,
+        "fallback_triggered": 0,
+        "wall_seconds": 21.63,
+        "qps": 0.139,
+        "ttft_p50_ms": 6749.9,
+        "ttft_p95_ms": 7296.3,
+        "total_p50_ms": 7544.4,
+        "total_p95_ms": 8189.6,
+        "total_tokens_sum": 1986,
+        "effective_output_tok_per_s": 33.5
+      },
+      {
+        "concurrency": 3,
+        "total_requests": 6,
+        "succeeded": 6,
+        "failed": 0,
+        "success_rate": 1.0,
+        "fallback_triggered": 0,
+        "wall_seconds": 19.83,
+        "qps": 0.303,
+        "ttft_p50_ms": 7643.5,
+        "ttft_p95_ms": 13061.7,
+        "total_p50_ms": 8132.8,
+        "total_p95_ms": 13702.1,
+        "total_tokens_sum": 4227,
+        "effective_output_tok_per_s": 78.7
+      },
+      {
+        "concurrency": 5,
+        "total_requests": 10,
+        "succeeded": 10,
+        "failed": 0,
+        "success_rate": 1.0,
+        "fallback_triggered": 0,
+        "wall_seconds": 17.61,
+        "qps": 0.568,
+        "ttft_p50_ms": 7779.3,
+        "ttft_p95_ms": 9731.2,
+        "total_p50_ms": 8007.7,
+        "total_p95_ms": 10095.2,
+        "total_tokens_sum": 7688,
+        "effective_output_tok_per_s": 126.4
+      },
+      {
+        "concurrency": 8,
+        "total_requests": 8,
+        "succeeded": 8,
+        "failed": 0,
+        "success_rate": 1.0,
+        "fallback_triggered": 0,
+        "wall_seconds": 9.24,
+        "qps": 0.866,
+        "ttft_p50_ms": 5674.2,
+        "ttft_p95_ms": 8601.9,
+        "total_p50_ms": 5749.8,
+        "total_p95_ms": 9080.0,
+        "total_tokens_sum": 6119,
+        "effective_output_tok_per_s": 130.6
+      }
+    ]
+  }
+}

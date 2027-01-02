@@ -180,3 +180,43 @@ async def test_python_stream_failover_before_first_delta_and_collects_usage(
     assert meta.target == "fallback"
     assert meta.usage is not None and meta.usage.total_tokens == 30
     llm_service.reset_circuit_breakers()
+
+
+@pytest.mark.asyncio
+async def test_python_stream_slow_call_uses_ttft_not_total_duration(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """长流式回复只要首字延迟 (TTFT) 正常，总流式时长超过慢调用阈值时不应误触熔断器 OPEN。"""
+    import asyncio
+
+    llm_service.reset_circuit_breakers()
+    monkeypatch.setattr(settings, "llm_mode", "api")
+    monkeypatch.setattr(settings, "llm_base_url", "http://primary.local/v1")
+    monkeypatch.setattr(settings, "llm_api_key", "sk-primary")
+    monkeypatch.setattr(settings, "llm_model", "primary-m")
+    monkeypatch.setattr(settings, "llm_fallback_base_url", "")
+    monkeypatch.setattr(settings, "llm_cb_min_calls", 3)
+    monkeypatch.setattr(settings, "llm_cb_slow_duration_seconds", 0.08)
+    monkeypatch.setattr(settings, "llm_cb_slow_threshold", 0.8)
+
+    class SlowTailStream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b'data: {"choices":[{"delta":{"content":"first"}}]}\n\n'
+            await asyncio.sleep(0.12)
+            yield b'data: {"choices":[{"delta":{"content":"-tail"}}]}\n\n'
+            yield b"data: [DONE]\n\n"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=SlowTailStream())
+
+    transport = httpx.MockTransport(handler)
+    monkeypatch.setattr(llm_service, "_new_async_client", lambda base_url="": httpx.AsyncClient(transport=transport))
+
+    for _ in range(4):
+        pieces = [
+            p async for p in llm_service.chat_stream_with_meta([{"role": "user", "content": "long"}], tier="primary")
+        ]
+        assert "".join(pieces) == "first-tail"
+
+    assert llm_service.get_circuit_breaker("primary").state == AsyncCircuitBreaker.CLOSED
+    llm_service.reset_circuit_breakers()

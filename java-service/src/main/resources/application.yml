@@ -107,7 +107,7 @@ rag:
       cb-minimum-calls: ${AGENT_LLM_CB_MIN_CALLS:5}
       cb-failure-rate-threshold: ${AGENT_LLM_CB_FAILURE_RATE:50}
       cb-slow-call-rate-threshold: ${AGENT_LLM_CB_SLOW_CALL_RATE:80}
-      cb-slow-call-duration-ms: ${AGENT_LLM_CB_SLOW_CALL_MS:15000}
+      cb-slow-call-duration-ms: ${AGENT_LLM_CB_SLOW_CALL_MS:45000}
       cb-wait-open-seconds: ${AGENT_LLM_CB_WAIT_OPEN_SECONDS:30}
       cb-half-open-calls: ${AGENT_LLM_CB_HALF_OPEN_CALLS:3}
       bulkhead-max-concurrent: ${AGENT_LLM_BULKHEAD_MAX_CONCURRENT:32}

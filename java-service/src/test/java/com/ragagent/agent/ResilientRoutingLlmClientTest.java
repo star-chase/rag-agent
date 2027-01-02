@@ -270,4 +270,23 @@ class ResilientRoutingLlmClientTest {
         assertThat(req.getHeader("Authorization")).isEqualTo("Bearer sk-fast-test");
         assertThat(primaryServer.getRequestCount()).isZero();
     }
+
+    @Test
+    void reservesFallbackBudgetWhenPrimaryTimesOut() {
+        primaryServer.enqueue(okCompletion("too-slow").setBodyDelay(4, TimeUnit.SECONDS));
+        fallbackServer.enqueue(okCompletion("fallback-rescued"));
+
+        LlmResponse resp = client.chat(
+                List.of(LlmMessage.user("rescue-me")),
+                List.of(),
+                Duration.ofMillis(2500),
+                null
+        );
+
+        assertThat(resp.content()).isEqualTo("fallback-rescued");
+        assertThat(resp.fallbackUsed()).isTrue();
+        assertThat(resp.targetName()).isEqualTo("fallback");
+        assertThat(primaryServer.getRequestCount()).isEqualTo(1);
+        assertThat(fallbackServer.getRequestCount()).isEqualTo(1);
+    }
 }

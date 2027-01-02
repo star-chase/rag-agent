@@ -145,7 +145,7 @@ class CircuitBreakerConfig:
     min_calls: int = 5
     failure_rate_threshold: float = 0.5
     slow_call_rate_threshold: float = 0.8
-    slow_call_duration_s: float = 15.0
+    slow_call_duration_s: float = 45.0
     open_duration_s: float = 30.0
     half_open_calls: int = 3
 

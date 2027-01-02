@@ -224,7 +224,13 @@ public class ResilientRoutingLlmClient implements LlmClient {
                     cbAcquired = true;
                     totalAttempts++;
 
-                    Duration attemptTimeout = Duration.ofNanos(Math.max(1L, deadlineNanos - System.nanoTime()));
+                    long budgetNanos = Math.max(1L, deadlineNanos - System.nanoTime());
+                    boolean hasNextTarget = targetIdx + 1 < routeOrder.size();
+                    // 当存在备选目标且总预算充裕时，主目标最多占用 65% 预算，为主备切换预留 35% 兜底时间窗
+                    long targetCapNanos = (hasNextTarget && budgetNanos >= TimeUnit.SECONDS.toNanos(2))
+                            ? Math.max(TimeUnit.MILLISECONDS.toNanos(500), (long) (budgetNanos * 0.65))
+                            : budgetNanos;
+                    Duration attemptTimeout = Duration.ofNanos(targetCapNanos);
                     LlmResponse response = slot.client().chat(messages, tools, attemptTimeout, onDelta);
                     slot.circuitBreaker().onSuccess(System.nanoTime() - attemptStart, TimeUnit.NANOSECONDS);
                     recordMetric(slot, resolvedOptions.tier(), "success", fallbackUsed);
@@ -257,6 +263,11 @@ public class ResilientRoutingLlmClient implements LlmClient {
                         }
                         log.warn("LLM target={} non-retryable failover error ({}), switching target",
                                 slot.name(), ex.getErrorKind().metricTag());
+                        break;
+                    }
+                    if (ex.getErrorKind() == LlmErrorKind.TIMEOUT && targetIdx + 1 < routeOrder.size()) {
+                        log.warn("LLM target={} timed out, failing over immediately to next target with remaining budget",
+                                slot.name());
                         break;
                     }
                     if (retry < maxRetries) {
