@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import asyncio
+import sys
 import time
+import types
 from dataclasses import dataclass
 
 import pytest
@@ -79,13 +81,26 @@ class FakeCE:
         return [float(i) for i in range(len(docs))]
 
 
+def _install_fake_fastembed(monkeypatch: pytest.MonkeyPatch, ce_cls) -> None:
+    """注入轻量的 fastembed.rerank.cross_encoder 假模块，避免单测强依赖可选重包 fastembed。"""
+    fastembed_pkg = types.ModuleType("fastembed")
+    fastembed_pkg.__path__ = []
+    rerank_pkg = types.ModuleType("fastembed.rerank")
+    rerank_pkg.__path__ = []
+    ce_mod = types.ModuleType("fastembed.rerank.cross_encoder")
+    ce_mod.TextCrossEncoder = ce_cls
+    fastembed_pkg.rerank = rerank_pkg
+    rerank_pkg.cross_encoder = ce_mod
+    monkeypatch.setitem(sys.modules, "fastembed", fastembed_pkg)
+    monkeypatch.setitem(sys.modules, "fastembed.rerank", rerank_pkg)
+    monkeypatch.setitem(sys.modules, "fastembed.rerank.cross_encoder", ce_mod)
+
+
 @pytest.fixture
 def fake_ce(monkeypatch):
-    import fastembed.rerank.cross_encoder as ce_mod
-
     FakeCE.instances = 0
     FakeCE.force_session_providers = None
-    monkeypatch.setattr(ce_mod, "TextCrossEncoder", FakeCE)
+    _install_fake_fastembed(monkeypatch, FakeCE)
     local_reranker.reset_for_tests()
     monkeypatch.setattr(settings, "rerank_mode", "cross_encoder")
     monkeypatch.setattr(settings, "rerank_local_providers", "")
@@ -148,12 +163,10 @@ async def test_local_char_truncation_matches_eval(monkeypatch, fake_ce):
 
 
 async def test_local_load_failure_falls_back_to_rrf(monkeypatch):
-    import fastembed.rerank.cross_encoder as ce_mod
-
     def boom(*a, **k):
         raise RuntimeError("model download failed")
 
-    monkeypatch.setattr(ce_mod, "TextCrossEncoder", boom)
+    _install_fake_fastembed(monkeypatch, boom)
     local_reranker.reset_for_tests()
     monkeypatch.setattr(settings, "rerank_mode", "cross_encoder")
     monkeypatch.setattr(settings, "rerank_provider", "local")
