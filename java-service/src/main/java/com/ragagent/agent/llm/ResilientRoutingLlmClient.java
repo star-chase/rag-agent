@@ -226,13 +226,38 @@ public class ResilientRoutingLlmClient implements LlmClient {
 
                     long budgetNanos = Math.max(1L, deadlineNanos - System.nanoTime());
                     boolean hasNextTarget = targetIdx + 1 < routeOrder.size();
-                    // 当存在备选目标且总预算充裕时，主目标最多占用 65% 预算，为主备切换预留 35% 兜底时间窗
-                    long targetCapNanos = (hasNextTarget && budgetNanos >= TimeUnit.SECONDS.toNanos(2))
+                    boolean isStreaming = onDelta != null;
+                    // 仅对非流式调用在存在备选目标时收紧主通道上限至 65%（预留 35% 兜底窗）；
+                    // 流式调用保留完整截止时间，避免已吐出首字的长回复在 65% 处被截断且无法安全切换。
+                    long targetCapNanos = (!isStreaming && hasNextTarget && budgetNanos >= TimeUnit.SECONDS.toNanos(2))
                             ? Math.max(TimeUnit.MILLISECONDS.toNanos(500), (long) (budgetNanos * 0.65))
                             : budgetNanos;
                     Duration attemptTimeout = Duration.ofNanos(targetCapNanos);
-                    LlmResponse response = slot.client().chat(messages, tools, attemptTimeout, onDelta);
-                    slot.circuitBreaker().onSuccess(System.nanoTime() - attemptStart, TimeUnit.NANOSECONDS);
+
+                    long[] firstDeltaNanos = {-1L};
+                    long[] lastChunkNanos = {attemptStart};
+                    long[] maxChunkGapNanos = {0L};
+                    Consumer<String> wrappedDelta = !isStreaming ? null : piece -> {
+                        long now = System.nanoTime();
+                        if (firstDeltaNanos[0] < 0) {
+                            firstDeltaNanos[0] = now - attemptStart;
+                        } else {
+                            long gap = now - lastChunkNanos[0];
+                            if (gap > maxChunkGapNanos[0]) {
+                                maxChunkGapNanos[0] = gap;
+                            }
+                        }
+                        lastChunkNanos[0] = now;
+                        onDelta.accept(piece);
+                    };
+
+                    LlmResponse response = slot.client().chat(messages, tools, attemptTimeout, wrappedDelta);
+                    long totalElapsedNanos = System.nanoTime() - attemptStart;
+                    // 流式调用按 max(TTFT, 片间最大卡顿) 计慢调用，与 Python 侧保持完全一致
+                    long cbDurationNanos = (isStreaming && firstDeltaNanos[0] >= 0)
+                            ? Math.max(firstDeltaNanos[0], maxChunkGapNanos[0])
+                            : totalElapsedNanos;
+                    slot.circuitBreaker().onSuccess(cbDurationNanos, TimeUnit.NANOSECONDS);
                     recordMetric(slot, resolvedOptions.tier(), "success", fallbackUsed);
                     if (fallbackUsed) {
                         log.info("LLM failover succeeded on target={} model={} after {} attempts",

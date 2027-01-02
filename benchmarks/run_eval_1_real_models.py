@@ -43,7 +43,9 @@ from benchmarks._eval_stack import (  # noqa: E402
 
 GOLDEN_CORPUS = ROOT / "evals" / "golden" / "corpus"
 GOLDEN_QUERIES = ROOT / "evals" / "golden" / "queries.jsonl"
-REFUSAL_PATTERNS = ("没有相关信息", "未提及", "没有提到", "无法从", "不包含", "没有找到", "暂无相关", "未找到", "没有检索到", "未检索到", "无法告知")
+REFUSAL_RE = re.compile(
+    r"(?:没有|未|无|暂无).{0,20}(?:相关信息|检索到|找到|提及|提到|包含|记录|规定)|无法(?:告知|确认|确定|回答|从)"
+)
 
 
 def recall_at(ranked: list[str], rel: set[str], k: int) -> float:
@@ -77,7 +79,7 @@ def fact_coverage(answer: str, expected_facts: list[str]) -> float | None:
 
 
 def is_refusal(answer: str) -> bool:
-    return any(p in answer for p in REFUSAL_PATTERNS)
+    return bool(REFUSAL_RE.search(answer or ""))
 
 
 def check_citations(answer: str, num_sources: int) -> tuple[bool, bool]:

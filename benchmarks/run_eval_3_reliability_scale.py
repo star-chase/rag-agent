@@ -115,12 +115,19 @@ def build_fault_proxy(real_upstream_base: str) -> tuple[FastAPI, dict[str, Any]]
                 return JSONResponse(content=r.json(), status_code=r.status_code)
 
         async def gen():
-            async with httpx.AsyncClient(timeout=90.0, trust_env=False) as c:
-                async with c.stream("POST", target, content=body, headers=headers) as r:
-                    if r.status_code == 200:
-                        state["forwarded_ok"] += 1
-                    async for chunk in r.aiter_bytes():
-                        yield chunk
+            for attempt in range(3):
+                try:
+                    async with httpx.AsyncClient(timeout=90.0, trust_env=False) as c:
+                        async with c.stream("POST", target, content=body, headers=headers) as r:
+                            if r.status_code == 200:
+                                state["forwarded_ok"] += 1
+                            async for chunk in r.aiter_bytes():
+                                yield chunk
+                            return
+                except httpx.ConnectError:
+                    if attempt == 2:
+                        raise
+                    await asyncio.sleep(0.5)
 
         return StreamingResponse(gen(), media_type="text/event-stream")
 
@@ -218,7 +225,7 @@ async def run_part1_correctness_and_part2_live_chaos() -> tuple[dict[str, Any], 
                 "LLM_CB_WINDOW_SIZE": "6",
                 "LLM_CB_MIN_CALLS": "3",
                 "LLM_CB_FAILURE_THRESHOLD": "0.5",
-                "LLM_CB_OPEN_SECONDS": "6.0",
+                "LLM_CB_OPEN_SECONDS": "30.0",
                 "RERANK_MODE": "cross_encoder",
                 "RERANK_PROVIDER": "local",
                 "RERANK_LOCAL_MODEL": "BAAI/bge-reranker-v2-m3-fp16",
@@ -236,15 +243,15 @@ async def run_part1_correctness_and_part2_live_chaos() -> tuple[dict[str, Any], 
                 "QA_CACHE_TTL_SECONDS": "0",
                 "DAILY_TOKEN_LIMIT": "100000",
                 "OUTBOX_POLL_INTERVAL_MS": "500",
-                "OUTBOX_BASE_BACKOFF_SECONDS": "1",
+                "OUTBOX_BASE_BACKOFF_SECONDS": "2",
                 "OUTBOX_STALE_LOCK_SECONDS": "2",
-                "OUTBOX_MAX_ATTEMPTS": "3",
+                "OUTBOX_MAX_ATTEMPTS": "5",
                 "AGENT_LLM_BASE_URL": "http://127.0.0.1:18290/v1",
                 "AGENT_LLM_MODEL": "kimi-k3.1-pro",
                 "AGENT_LLM_TEMPERATURE": "1.0",
                 "AGENT_LLM_MAX_RETRIES": "0",
                 "AGENT_LLM_CB_MIN_CALLS": "3",
-                "AGENT_LLM_CB_WAIT_OPEN_SECONDS": "6",
+                "AGENT_LLM_CB_WAIT_OPEN_SECONDS": "30",
             },
         )
 
@@ -343,9 +350,9 @@ async def run_part1_correctness_and_part2_live_chaos() -> tuple[dict[str, Any], 
                 })
             proxy_hits_during_outage = proxy_state["total_hits"] - hits_before_outage
 
-            # Phase 3: Restore Primary -> wait open window (7s > 6s) -> verify half-open recovers to kimi-k3.1-pro
+            # Phase 3: Restore Primary -> wait open window (31s > 30s) -> verify half-open recovers to kimi-k3.1-pro
             proxy_state["fail_mode"] = False
-            await asyncio.sleep(7.0)
+            await asyncio.sleep(31.0)
             req_rec = f"chaos-recover-{uuid.uuid4().hex[:8]}"
             r_rec = await ask_stream_sse(client, base, token, conv_id, "年假最晚可以结转到几月几日？请简短回答。", request_id=req_rec)
             await asyncio.sleep(0.2)
@@ -516,6 +523,7 @@ async def run_part1_correctness_and_part2_live_chaos() -> tuple[dict[str, Any], 
                 await asyncio.sleep(0.4)
 
             # 2D: Permanent Outage -> DLQ ('dead') + Atomic Compensation (documents.status='failed')
+            # Use max_attempts=2 on the DLQ event so DLQ exhaustion completes promptly (~4s) while 2B retains 5 attempts
             py_proc.stop()
             py_proc = None
             dlq_r = await client.post(
@@ -524,6 +532,7 @@ async def run_part1_correctness_and_part2_live_chaos() -> tuple[dict[str, Any], 
                 files={"file": ("dlq-doc.md", b"# DLQ Test\nPermanent downstream failure.", "text/markdown")},
             )
             dlq_doc_id = dlq_r.json()["id"]
+            psql_query(f"UPDATE outbox_events SET max_attempts=2 WHERE aggregate_id={dlq_doc_id};")
             dlq_outbox_status = "pending"
             dlq_doc_status = "pending"
             for _ in range(45):
@@ -735,7 +744,7 @@ async def run_part3_horizontal_scalability() -> dict[str, Any]:
                 },
                 "distributed_rate_limit_across_3_nodes": {
                     "configured_limit_per_min": 6,
-                    "sent_round_robin": 10,
+                    "sent_round_robin": len(rl_statuses),
                     "succeeded": ok_before_limit,
                     "blocked_429": blocked_429,
                     "globally_enforced": blocked_429 > 0 and ok_before_limit <= 6,

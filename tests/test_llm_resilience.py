@@ -183,10 +183,11 @@ async def test_python_stream_failover_before_first_delta_and_collects_usage(
 
 
 @pytest.mark.asyncio
-async def test_python_stream_slow_call_uses_ttft_not_total_duration(
+async def test_python_stream_slow_call_uses_ttft_and_detects_mid_stream_stall(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """长流式回复只要首字延迟 (TTFT) 正常，总流式时长超过慢调用阈值时不应误触熔断器 OPEN。"""
+    """长流式回复流畅输出（TTFT 与片间间隔均短，仅总时长超阈值）不应误熔断；
+    但首字后若中途长时间卡顿（片间间隔超阈值）必须被计为慢调用并触发熔断。"""
     import asyncio
 
     llm_service.reset_circuit_breakers()
@@ -199,24 +200,45 @@ async def test_python_stream_slow_call_uses_ttft_not_total_duration(
     monkeypatch.setattr(settings, "llm_cb_slow_duration_seconds", 0.08)
     monkeypatch.setattr(settings, "llm_cb_slow_threshold", 0.8)
 
-    class SlowTailStream(httpx.AsyncByteStream):
+    # 1) 流畅长流：4 个片段各间隔 35ms，总时长 > 105ms (> 80ms)，但 TTFT 和片间间隔均 < 80ms -> 不应熔断
+    class SmoothLongStream(httpx.AsyncByteStream):
         async def __aiter__(self):
-            yield b'data: {"choices":[{"delta":{"content":"first"}}]}\n\n'
-            await asyncio.sleep(0.12)
-            yield b'data: {"choices":[{"delta":{"content":"-tail"}}]}\n\n'
+            for tok in ("a", "b", "c", "d"):
+                yield f'data: {{"choices":[{{"delta":{{"content":"{tok}"}}}}]}}\n\n'.encode()
+                await asyncio.sleep(0.035)
             yield b"data: [DONE]\n\n"
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=SlowTailStream())
-
-    transport = httpx.MockTransport(handler)
-    monkeypatch.setattr(llm_service, "_new_async_client", lambda base_url="": httpx.AsyncClient(transport=transport))
+    transport_smooth = httpx.MockTransport(
+        lambda req: httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=SmoothLongStream())
+    )
+    monkeypatch.setattr(llm_service, "_new_async_client", lambda base_url="": httpx.AsyncClient(transport=transport_smooth))
 
     for _ in range(4):
         pieces = [
             p async for p in llm_service.chat_stream_with_meta([{"role": "user", "content": "long"}], tier="primary")
         ]
-        assert "".join(pieces) == "first-tail"
-
+        assert "".join(pieces) == "abcd"
     assert llm_service.get_circuit_breaker("primary").state == AsyncCircuitBreaker.CLOSED
+
+    # 2) 中途卡死流：首字立刻返回，随后片间卡顿 120ms (> 80ms) -> 必须被捕获为慢调用并触发熔断 OPEN
+    llm_service.reset_circuit_breakers()
+
+    class MidStallStream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b'data: {"choices":[{"delta":{"content":"first"}}]}\n\n'
+            await asyncio.sleep(0.12)
+            yield b'data: {"choices":[{"delta":{"content":"-stalled"}}]}\n\n'
+            yield b"data: [DONE]\n\n"
+
+    transport_stall = httpx.MockTransport(
+        lambda req: httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=MidStallStream())
+    )
+    monkeypatch.setattr(llm_service, "_new_async_client", lambda base_url="": httpx.AsyncClient(transport=transport_stall))
+
+    for _ in range(3):
+        pieces = [
+            p async for p in llm_service.chat_stream_with_meta([{"role": "user", "content": "stall"}], tier="primary")
+        ]
+        assert "".join(pieces) == "first-stalled"
+    assert llm_service.get_circuit_breaker("primary").state == AsyncCircuitBreaker.OPEN
     llm_service.reset_circuit_breakers()

@@ -475,6 +475,8 @@ async def chat_stream_with_meta(
             attempt_start = time.perf_counter()
             first_delta_sent = False
             first_delta_latency_s: float | None = None
+            last_chunk_ts = attempt_start
+            max_chunk_gap_s = 0.0
             collected: list[str] = []
             stream_usage: LlmUsage | None = None
             payload = {
@@ -532,17 +534,27 @@ async def chat_stream_with_meta(
                             delta = choices[0].get("delta") or {}
                             piece = delta.get("content")
                             if piece:
+                                now_ts = time.perf_counter()
                                 if not first_delta_sent:
                                     first_delta_sent = True
-                                    first_delta_latency_s = time.perf_counter() - attempt_start
+                                    first_delta_latency_s = now_ts - attempt_start
                                     if meta is not None:
-                                        meta.ttft_ms = int((time.perf_counter() - started) * 1000)
+                                        meta.ttft_ms = int((now_ts - started) * 1000)
+                                else:
+                                    gap = now_ts - last_chunk_ts
+                                    if gap > max_chunk_gap_s:
+                                        max_chunk_gap_s = gap
+                                last_chunk_ts = now_ts
                                 collected.append(piece)
                                 yield piece
 
                 duration_s = time.perf_counter() - attempt_start
-                # 流式调用按首字延迟 (TTFT) 评估慢调用，避免长回复或深度推理模型正常输出时误触熔断
-                cb_latency_s = first_delta_latency_s if first_delta_latency_s is not None else duration_s
+                # 流式调用按 max(首字延迟 TTFT, 流式中途最大卡顿间隔) 评估慢调用：
+                # 既避免长回复正常流畅输出误触熔断，又能捕获首字后中途长时间卡死
+                if first_delta_latency_s is not None:
+                    cb_latency_s = max(first_delta_latency_s, max_chunk_gap_s)
+                else:
+                    cb_latency_s = duration_s
                 cb.record_success(cb_latency_s)
                 _record_metric(target.name, target.model, tier, "success", fallback_used)
                 if meta is not None:

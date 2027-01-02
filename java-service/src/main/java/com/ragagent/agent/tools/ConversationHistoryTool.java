@@ -16,9 +16,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
-import org.springframework.beans.factory.ObjectProvider;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 /**
@@ -37,18 +36,9 @@ public class ConversationHistoryTool implements AgentTool {
     private final MessageMapper messageMapper;
     private final GuardrailService guardrailService;
 
-    public ConversationHistoryTool(MessageMapper messageMapper) {
-        this.messageMapper = messageMapper;
-        this.guardrailService = null;
-    }
-
-    @Autowired
-    public ConversationHistoryTool(
-            MessageMapper messageMapper,
-            ObjectProvider<GuardrailService> guardrailServiceProvider
-    ) {
-        this.messageMapper = messageMapper;
-        this.guardrailService = guardrailServiceProvider == null ? null : guardrailServiceProvider.getIfAvailable();
+    public ConversationHistoryTool(MessageMapper messageMapper, GuardrailService guardrailService) {
+        this.messageMapper = Objects.requireNonNull(messageMapper, "messageMapper must not be null");
+        this.guardrailService = Objects.requireNonNull(guardrailService, "guardrailService must not be null");
     }
 
     @Override
@@ -98,9 +88,7 @@ public class ConversationHistoryTool implements AgentTool {
             Map<String, Object> v = new LinkedHashMap<>();
             v.put("id", m.getId());
             v.put("role", m.getRole());
-            String safeContent = guardrailService != null
-                    ? guardrailService.redactForEgress(m.getContent())
-                    : m.getContent();
+            String safeContent = guardrailService.redactForEgress(m.getContent());
             v.put("content", ToolArgs.truncate(safeContent, MAX_CONTENT_CHARS));
             v.put("created_at", m.getCreatedAt() == null ? null : m.getCreatedAt().toString());
             messages.add(v);

@@ -1,14 +1,14 @@
 {
-  "checked_at": "2027-01-02T11:50:50+0800",
+  "checked_at": "2027-01-02T13:01:02+0800",
   "dimension_3_correctness": {
     "token_budget_ledger_reconciliation": {
-      "budget_api_used_tokens": 8809,
-      "budget_api_rag_tokens": 6159,
-      "budget_api_agent_tokens": 2650,
-      "redis_hot_counter": 8809,
-      "pg_rag_tokens": 6159,
-      "pg_agent_tokens": 2650,
-      "pg_total_tokens": 8809,
+      "budget_api_used_tokens": 8241,
+      "budget_api_rag_tokens": 5770,
+      "budget_api_agent_tokens": 2471,
+      "redis_hot_counter": 8241,
+      "pg_rag_tokens": 5770,
+      "pg_agent_tokens": 2471,
+      "pg_total_tokens": 8241,
       "api_matches_pg_exact": true,
       "redis_matches_pg_exact": true
     },
@@ -32,7 +32,7 @@
       "exported_jsonl_count": 1,
       "phone_redacted_in_export": true,
       "email_redacted_in_export": true,
-      "cli_stdout": "2027-01-02 11:49:45,239 INFO sqlalchemy.engine.Engine select pg_catalog.version()\n2027-01-02 11:49:45,239 INFO sqlalchemy.engine.Engine [raw sql] ()\n2027-01-02 11:49:45,240 INFO sqlalchemy.engine.Engi"
+      "cli_stdout": "2027-01-02 13:00:16,723 INFO sqlalchemy.engine.Engine select pg_catalog.version()\n2027-01-02 13:00:16,723 INFO sqlalchemy.engine.Engine [raw sql] ()\n2027-01-02 13:00:16,725 INFO sqlalchemy.engine.Engi"
     },
     "prometheus_metrics_completeness": {
       "java_has_llm_requests": true,
@@ -48,8 +48,8 @@
     "live_circuit_breaker_and_failover": {
       "phase1_healthy": {
         "ok": true,
-        "model": "doubao-seed-2.1-lite",
-        "fallback_used": true
+        "model": "kimi-k3.1-pro",
+        "fallback_used": false
       },
       "phase2_503_outage_failover": {
         "requests": 5,
@@ -58,8 +58,8 @@
         "fallback_models": [
           "doubao-seed-2.1-lite"
         ],
-        "primary_proxy_hits_during_5_reqs": 5,
-        "circuit_breaker_short_circuited": false,
+        "primary_proxy_hits_during_5_reqs": 2,
+        "circuit_breaker_short_circuited": true,
         "per_request": [
           {
             "idx": 0,
@@ -68,7 +68,7 @@
             "model": "doubao-seed-2.1-lite",
             "target": "fallback",
             "fallback_used": true,
-            "total_ms": 7242.3
+            "total_ms": 10862.0
           },
           {
             "idx": 1,
@@ -77,7 +77,7 @@
             "model": "doubao-seed-2.1-lite",
             "target": "fallback",
             "fallback_used": true,
-            "total_ms": 8971.2
+            "total_ms": 4158.7
           },
           {
             "idx": 2,
@@ -86,7 +86,7 @@
             "model": "doubao-seed-2.1-lite",
             "target": "fallback",
             "fallback_used": true,
-            "total_ms": 6647.0
+            "total_ms": 7149.1
           },
           {
             "idx": 3,
@@ -95,7 +95,7 @@
             "model": "doubao-seed-2.1-lite",
             "target": "fallback",
             "fallback_used": true,
-            "total_ms": 8500.5
+            "total_ms": 8239.5
           },
           {
             "idx": 4,
@@ -104,7 +104,7 @@
             "model": "doubao-seed-2.1-lite",
             "target": "fallback",
             "fallback_used": true,
-            "total_ms": 9182.5
+            "total_ms": 11558.8
           }
         ]
       },
@@ -117,10 +117,10 @@
     "outbox_crash_and_dlq_recovery": {
       "stale_lock_reclaimed_to_sent": true,
       "stale_lock_final_status": "sent",
-      "outage_recovery_mid_state": "pending:2",
-      "outage_recovery_final_outbox": "dead",
-      "outage_recovery_final_doc": "failed",
-      "outage_recovery_passed": false,
+      "outage_recovery_mid_state": "pending:1",
+      "outage_recovery_final_outbox": "sent",
+      "outage_recovery_final_doc": "ready",
+      "outage_recovery_passed": true,
       "dlq_final_outbox": "dead",
       "dlq_final_doc": "failed",
       "dlq_atomic_compensation_passed": true
@@ -133,23 +133,23 @@
         "total_deliveries": 60,
         "unique_event_keys": 60,
         "duplicates": 0,
-        "wall_seconds": 4.407,
-        "events_per_second": 13.61
+        "wall_seconds": 4.453,
+        "events_per_second": 13.48
       },
       "three_instances": {
         "events": 120,
         "total_deliveries": 120,
         "unique_event_keys": 120,
         "duplicates": 0,
-        "wall_seconds": 2.927,
-        "events_per_second": 41.0
+        "wall_seconds": 2.961,
+        "events_per_second": 40.52
       },
       "speedup_ratio": 3.01,
       "zero_duplicate_delivery": true
     },
     "distributed_rate_limit_across_3_nodes": {
       "configured_limit_per_min": 6,
-      "sent_round_robin": 10,
+      "sent_round_robin": 9,
       "succeeded": 6,
       "blocked_429": 3,
       "globally_enforced": true,

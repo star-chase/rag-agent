@@ -289,4 +289,21 @@ class ResilientRoutingLlmClientTest {
         assertThat(primaryServer.getRequestCount()).isEqualTo(1);
         assertThat(fallbackServer.getRequestCount()).isEqualTo(1);
     }
+
+    @Test
+    void streamingCallKeepsFullBudgetAndTracksChunkGapForSlowCallBreaker() {
+        // 1) 流式调用不应在 65% 处截断：2500ms 预算下 1900ms (>65%) 响应仍由 primary 完整交付
+        primaryServer.enqueue(okStream("hello ", "world").setBodyDelay(1850, TimeUnit.MILLISECONDS));
+        List<String> deltas = new ArrayList<>();
+        LlmResponse streamResp = client.chat(
+                List.of(LlmMessage.user("stream-long")),
+                List.of(),
+                Duration.ofMillis(2600),
+                deltas::add
+        );
+        assertThat(streamResp.targetName()).isEqualTo("primary");
+        assertThat(streamResp.fallbackUsed()).isFalse();
+        assertThat(String.join("", deltas)).isEqualTo("hello world");
+        assertThat(fallbackServer.getRequestCount()).isZero();
+    }
 }
