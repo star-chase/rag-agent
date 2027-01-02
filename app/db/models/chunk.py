@@ -1,8 +1,8 @@
 """文本分块模型：携带 embedding 向量，是向量检索的基本单元；支持可选父子块（Small-to-Big）。"""
 from pgvector.sqlalchemy import HALFVEC, Vector
 from sqlalchemy import Computed, ForeignKey, Index, Integer, Text
-from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR
+from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.config import settings
